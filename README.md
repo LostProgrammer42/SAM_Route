@@ -2,201 +2,149 @@
 
 <p align="center">
   <b>A detailed router for VLSI standard cells, built on the corner-stitch data structure.</b><br>
-  <sub>Version 2 &nbsp;·&nbsp; C++17 &nbsp;·&nbsp; sky130 cells &nbsp;·&nbsp; header-only core</sub>
+  <sub>Version 3 &nbsp;·&nbsp; C++17 &nbsp;·&nbsp; sky130 cells &nbsp;·&nbsp; PDK rules read from <code>layout.conf</code> &nbsp;·&nbsp; header-only core</sub>
 </p>
 
 <p align="center">
   <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=c%2B%2B&logoColor=white">
   <img alt="Technology" src="https://img.shields.io/badge/tech-sky130-4c8bf5">
   <img alt="Layers" src="https://img.shields.io/badge/layers-poly%20%7C%20LI%20%7C%20M1-8a63d2">
-  <img alt="Status" src="https://img.shields.io/badge/status-V2%20in%20progress-orange">
+  <img alt="Status" src="https://img.shields.io/badge/status-V3-brightgreen">
 </p>
 
 ---
 
 ## What is this?
 
-SAM_Route takes a placed standard cell (a `.rect` file with diffusion, transistors, poly and pre-placed pins),
-works out which tiles of each net are not yet connected, and draws the missing wires on **polysilicon**,
-**local interconnect (LI)** and **metal 1**, adding vias between them where needed.
+SAM_Route takes an unrouted standard cell (a `.rect` file with diffusion, transistors, poly and pre-placed pins),
+works out which pieces of each net are not yet connected, and writes a routed `.rect` with the missing wires on
+**polysilicon**, **local interconnect (LI)** and **metal 1**, joined by contact cuts where the layers meet.
+
+It is aimed at the cell-routing step of the [ACT](https://github.com/asyncvlsi/act) flow: unrouted `.rect` cells in, routed `.rect` cells out.
+Design rules (widths, spacings, contact sizes, layer names) come from the technology's `layout.conf` and `prs2net.conf`, not from the code.
 
 Everything lives in three **corner-stitch planes**, so the "is this spot free?" and "who is my neighbour?"
 questions that routing asks all the time are cheap tile walks instead of scans of a grid.
 
 | Plane | Holds |
 |:-----:|-------|
-| 0 | diffusion, transistors, polysilicon (and the poly contacts) |
+| 0 | diffusion, transistors, polysilicon (and the poly and diffusion contacts) |
 | 1 | local interconnect (LI) (and the LI contacts) |
 | 2 | metal 1 (and the M1 contacts) |
 
 ---
 
-## What's new in V2
+## What's new in V3
 
-V2 keeps the routing core of V1 and reworks **how vias are placed, tracked and finally drawn**. Switch routing
-(the "hop to LI when a direct route fails" fallback) was rebuilt around one via engine instead of several near-duplicate functions.
+V2 was about how vias are placed. V3 is about **what the router does with the layers, how it searches, and how it recovers when it fails**.
+The tool now routes from a command line, reads its rules from the PDK files, and finishes every cell in the test set with no unrouted net and no DRC error.
 
 ### At a glance
 
-| | V1 | V2 |
+| | V2 | V3 |
 |---|----|----|
-| Via placement | `placeViaOnPoly` and `placeViaOnMetal`, two separate functions | **One** `placeVia` entry point with a `ViaOptions` struct |
-| Switch routing | `attemptSwitchRouting` (poly) and `attemptSwitchRoutingMetal` (M1) | **One** `attemptSwitchRouting` used by poly, M1 and the final interlayer pass |
-| Via shapes | Sizes inside the placement code | **Lookup table** (`ViaStack` + `ViaRule` in `Layers.hpp`), edit one place per technology |
-| Via sites | Per-function site search | **Ranked candidates** from `findViaSites` (see below) |
-| Contacts | Carved immediately when a via is placed | **Carved once, at the very end** (`finalizeVias`) |
-| Connectivity across layers | Followed pointers between contact tiles ("brothers") | Follows a **via registry** of plain coordinates |
-| Failed via | Handled separately in each function | **Undone cleanly** (`undoVia`): pads removed, relabelled tiles restored |
-| Existing via nearby | Metal switch searched for existing LI | **Reused** when the net already sits over a via that reaches LI (`findExposedLI`, via the registry) |
-| Console output | Plain `cout` everywhere | **Switchable categories** (`SAM_DEBUG=...`), or compiled out entirely |
-| Quality numbers | Only "did it finish" | **`STATS` line** per run: wire length, bends, vias, dead fronts |
-| Port choice | Nearest pair by Manhattan distance | Also weighs **which way each port faces** |
-| Corner contact | Counted as electrically connected | **Not** counted: a real overlap is required |
+| Main routing layer | Metal 1 first, LI as a hop | **LI first**; metal 1 only as an escape layer (about 77 % less M1 wire) |
+| Search | Greedy tile walk | **A\*** (default), **look-ahead** (`SAM_DEPTH=n`) and **interval** (`SAM_INTERVAL=1`) searches |
+| When a net is stuck | Left unrouted | **Rip-up and re-route**: the net that blocks most is removed, the stuck net goes first |
+| Wires | Raw search paths | **Smoothed** (straightened, head cut, landing and sliding), then checked against the real layout for spacing |
+| Rules | Constants in the code | Read from **`layout.conf` / `prs2net.conf`** (`Rules.hpp`, `Conf.hpp`), no layer names or DRC values hard-coded |
+| Gate access | Through the lead-in only | **Gate stubs** (the poly end cap) are ports too |
+| Contacts | Poly and metal | Poly, **diffusion** (`ndc` / `pdc`) and metal cuts are all written; poly contacts are planned before routing |
+| Clean-up | None | A **cleanup pass** fills notches and short edges, only where magic's DRC needs it |
+| Command line | `Route cell.rect layers` | `Route -i -o -c -T -l -p`, whole folders, output in its own folder |
+| Checking | Compare stats by eye | **magic DRC**, **connectivity / short check**, mirrored and shifted **variant tests**, one-line **sweep** |
 
-### 1. One via engine
+### 1. LI first
 
-Every caller (switch routing on poly, switch routing on M1, the interlayer pass) now goes through the same stack of building blocks:
+li (file layer `m1`) is the priority routing layer and met1 (file `m2`) is kept free for the routers above the cell.
+Diffusion contacts and gate contacts are planned first, then the nets are routed on li; met1 is used only as an escape when li has no way through
+(`SAM_HOP_ADD` sets how much longer a li route may be before the escape is taken). `SAM_MET1_FIRST=1` restores the older met1-first behaviour; it is not maintained
+and still shows opens. See `Changes/Batch_21.md`.
 
-```text
-insertViaPads / removeViaPads / carveViaContacts   put pads down, take them out, cut contacts
-findViaSites                                       ranked list of legal pad spots near an anchor
-findViaAnchors                                     what a via can attach to (poly gate tab, M1 tile)
-placeViaStack                                      try the sites for one anchor, bridge, undo on failure
-placeVia (+ ViaOptions)                            the single entry point
-undoVia                                            take a via we created back out
-```
+### 2. Three searches
 
-The three via stacks are `VIA_POLY_LI`, `VIA_LI_M1` and `VIA_POLY_LI_M1`. Pad and contact sizes sit in
-`viaRule()` in `Layers.hpp`:
+All three search a bloated plane (every shape grown by its spacing), so a free tile is a legal tile.
 
-```cpp
-case VIA_POLY_LI:    return {5, 7, 3};   // pad W, pad H, contact size
-case VIA_LI_M1:      return {5, 5, 3};
-case VIA_POLY_LI_M1: return {5, 7, 3};
-```
+| Search | Switch | What it does |
+|---|---|---|
+| **A\*** | default | Cheapest path: length plus a price per bend (`SAM_BEND`, default 4) |
+| **Look-ahead** | `SAM_DEPTH=n` | Bidirectional: both ends move `n` steps ahead, commit the best, back out of dead tiles (backtracking). `n` of 1, 2, 3, 5 ... |
+| **Interval** | `SAM_INTERVAL=1` | Searches over intervals of free space instead of single tiles |
 
-### 2. Contacts are cut at the end
+When the look-ahead search finds no route, the complete A\* search decides whether one exists (`SAM_NO_FALLBACK=1` turns this off), because the "dead tile" marking of look-ahead
+depends on the path it was on.
 
-In V1 a via carved its small contact squares the moment it was placed. Those little squares fragmented the surrounding pads, so the router saw
-many small tiles and the pad edges did not behave like normal wire sources and destinations.
+### 3. Rip-up and re-route
 
-In V2 a via is first only **recorded** (stack, position, net) and its **full pad rectangle** is filled on every layer of the stack.
-Routing therefore sees large, fully merged rectangles. Once all routing is finished, `finalizeVias()` goes through the record and cuts every contact square
-in one pass, at the same positions as before.
+If a layer still has unconnected nets after its iterations, the router finds the net whose wires are most in the way, removes **its wires only** (pins, pads and vias stay),
+routes the stuck net first, and lets the removed net route again. Every wire the router commits is logged so it can be taken out cleanly. `SAM_RIPUP=n` sets the total number of attempts (default 12, `0` = off).
+See `Header_Files/RipUp.hpp`.
 
-```mermaid
-flowchart LR
-    A[place via] --> B[fill full pads on each layer]
-    B --> C[record in via registry]
-    C --> D[route as usual]
-    D --> E{all layers routed?}
-    E -- no --> A
-    E -- yes --> F[finalizeVias: cut contacts]
-    F --> G[export]
-```
+### 4. Wires are tidied and checked
 
-### 3. A via registry instead of contact pointers
+After a route is found it is straightened, a **head cut** restarts it from a nearer port of the start shape when the wire would otherwise leave sideways and come back
+(`SAM_NO_HEAD_CUT=1` turns it off), and its ends are landed and slid onto their pads (`SAM_NO_LAND`, `SAM_NO_SLIDE`, `SAM_NO_SMOOTH`).
+Then `wireKeepsSpacing` checks the finished wire against the **real** plane (not the bloated one, which keeps only one net's keep-out where two overlap) and rejects it if it comes too close
+to another net (`SAM_NO_SPACING_CHECK=1` turns it off).
 
-Layers used to be joined electrically through pointers between contact tiles, which could dangle whenever tiles were merged or deleted.
-V2 stores each via as a `ViaRecord { stack, x, y, net }`. A via's pad covers every layer of its stack, so `electricallyAdjacent` just
-crosses layers wherever a same-net tile overlaps a recorded pad. `findExposedLI` and `undoVia` use the same registry.
+### 5. Gate stubs and diffusion contacts
 
-### 4. Smarter via sites
+A gate in the input is `stub (unlabelled) / transistor / lead-in (carries the net)`, and the lead-in is often walled in by its neighbours.
+Before the planes are filled the transistor and its stub are given the gate net, so all of them are one piece and the stub is a legal port (`SAM_NO_GATE_STUBS=1` turns it off; `Gate_Stubs.hpp`).
+Diffusion nodes get an li pad and their `ndc` / `pdc` cut; the cuts are written at export time, so they appear in the `.rect` but not in the tile pictures.
 
-`findViaSites` ranks candidate positions instead of taking the first free one, using the bloated planes (so spacing is respected):
+### 6. Cleanup
 
-- the **gap** to neighbouring shapes, so vias do not squeeze into tight spots
-- how much **new metal** the pad adds beyond the anchor, so a site overlapping the anchor's own metal wins
-- distance from the anchor, then position as a stable tie-break
-- for the interlayer pass (`preferNearM1`), the gap to the net's existing M1 is added to the ranking too
+`Cleanup.hpp` fills the small notches and short edges that magic flags (a width, spacing or area error) after wires have been merged,
+and only those. `SAM_NO_CLEANUP=1` skips it. Rules are per layer; for example the "gap exactly as wide as the spacing, closed on one side" rule is li only,
+and poly has an extra rule for a thin seam. Everything it adds is much smaller than the routing itself (about 460 cells over the whole test set).
 
-Sites are checked lazily against the bloated planes, and the search is capped by `maxSites` and `radius` in `ViaOptions`.
+### 7. Test via pads
 
-### 5. Poly anchors and gate tabs
+Trying a via site puts a temporary pad down and takes it out again. The default now removes **exactly** what was added, so the output holds no stray metal.
+`SAM_KEEP_TEST_PADS=1` leaves them in place; later routes reuse them by accident and come out about 1.5 % shorter. That reuse is meant to become deliberate one day.
 
-For poly, the via attaches to a **gate tab**: a poly stub sitting above or below a transistor. `findViaAnchors` finds these,
-including which side of the gate each one is on, so the second via of a pair can be put on the *other* side (`avoidDir`).
-Gate tabs are used once, which makes the poly hop naturally repeat-safe.
+### 8. Rules come from the PDK
 
-### 6. Debug output you can switch on and off
-
-All progress output goes through one macro, `DBG(category) << ...`, defined in `Header_Files/Debug.hpp`. Each message belongs to a
-category, and you choose which categories print when you run the program, with no recompiling:
-
-| Category | Covers |
-|----------|--------|
-| `summary` | Per-layer and per-net results ("fully routed", "Switch routing succeeded", iteration counts) and the final `STATS` line |
-| `pairs` | Which route pairs are generated and tried |
-| `ports` | The SRC and DST port lists |
-| `search` | The bidirectional search: failures, `PathPiece` lines, "Routed", retries |
-| `via` | Via sites, placement, bridge failures, reuse |
-| `switch` | Switch routing decisions |
-| `conn` | Connectivity checks ("Not routing Electrically Adjacent Tiles", ...) |
-| `planes` | Plane dumps |
-| `all` / `none` | Everything / nothing |
+`Conf.hpp` reads ACT `.conf` files into a flat table; `Rules.hpp` turns them into widths, spacings, contact and pad sizes, layer names and planes.
+`Tools/dump_rules.cpp` prints what was understood, so a new technology's conf can be checked before routing:
 
 ```bash
-SAM_DEBUG=via ./Route -i cell.rect               # only via output
-SAM_DEBUG=summary,switch ./Route -i cell.rect    # results plus switch decisions
-SAM_DEBUG=all,-search ./Route -i cell.rect       # everything except the search noise
-SAM_DEBUG=none ./Route -i cell.rect              # silent
-g++ -std=c++17 -DSAM_NO_DEBUG SAM_Route.cpp -o Route         # every DBG line compiled out
+g++ -std=c++17 Tools/dump_rules.cpp -I Header_Files -o dump_rules
+./dump_rules layout.conf prs2net.conf
 ```
 
-- Names are comma separated; a leading `-` removes a category from the list so far. Unknown names print a warning and are ignored.
-- With `SAM_DEBUG` unset everything prints, so output is the same as before the system existed.
-- A message whose category is off is skipped completely, arguments included, so disabled output costs almost nothing.
-- Error messages that must never be hidden (bad input line, failed contact carve) stay as plain `cout`.
-- To add a category: one line in the `DbgCat` enum and one entry in the name table in `parseDbg`.
+`layout.conf` in the current folder wins; otherwise `$ACT_HOME/conf/<tech>/` is used (`-c` picks another folder, `-T` another technology).
 
-### 7. A one-line quality summary
+### 9. Debug output (unchanged from V2)
 
-Finishing is not the same as routing well, so every run can print one `STATS` line (category `summary`):
+Everything goes through `DBG(category)`; choose categories at run time with `SAM_DEBUG` (`summary`, `pairs`, `ports`, `search`, `via`, `switch`, `conn`, `planes`, `all`, `none`; a leading `-` removes one).
+`-DSAM_NO_DEBUG` compiles every line out. The `summary` category prints one `STATS` line per cell:
 
 ```text
-STATS cell=_0_0syn_0_0MUX2X1 len(poly/li/m1)=44/322/184 bends=33 vias(poly-li/li-m1/stack)=0/6/1 deadFronts=9
+STATS cell=<name> len(poly/li/m1)=... bends=... vias(poly-li/li-m1/stack)=... deadFronts=... ripups=... unrouted=...
 ```
 
-| Field | Meaning |
-|-------|---------|
-| `len(poly/li/m1)` | Total routed centreline length per layer |
-| `bends` | Direction changes over all routed paths |
-| `vias(...)` | Vias placed, by stack type |
-| `deadFronts` | Searches that ran out of tiles (the "fail" lines) |
+`unrouted` counts nets a layer gave up on, so `0` means every net was connected.
 
-```bash
-SAM_DEBUG=summary ./Route -i Test_Cells/_0_0syn_0_0MUX2X1.rect -l polysilicon,m2 2>&1 | grep STATS
-```
-
-Routes that were committed and later undone (for example a failed bridge) still count, so the numbers run slightly high.
-Use these lines to compare two versions of the router cell by cell instead of judging by eye.
-
-### 8. Small router improvements
-
-- **Ports are chosen with direction in mind.** The port-pair loop used to take the nearest pair and ignore which way each port faces.
-  A port that faces away from the other end has to U-turn, so it gets a penalty of 2 x (wire width + spacing); a port that points straight
-  at the other end gets a small bonus (`facingCost` in `Ports_Paths.hpp`).
-- **Ports with no room are dropped once**, before pairing, using the same push-out check the search uses (`portPushOut`).
-  Same routes as before, a little less work. If every port is dropped the search still runs, so the metal-switch fallback is not skipped.
-- **Corner contact is no longer a connection.** `geomTouch` used to treat two tiles that share only a corner point as touching, so two wires
-  meeting diagonally were taken for connected. A real overlap along one edge is now required.
-
-### 9. Structure
-
-The code is split by job:
+### 10. Structure
 
 | File | Role |
 |------|------|
-| `SAM_Route.cpp` | `main`: load, route poly, route M1, interlayer vias, re-route M1, finalize, export |
-| `Header_Files/Corner_Stitch.hpp` | The tile structure, insertion, deletion, neighbour walks, bloating |
-| `Header_Files/Layers.hpp` | Layer IDs, rules, via stacks and sizes, net-name registry |
-| `Header_Files/Options.hpp` | Command-line options (`-i -o -c -T -l`), input/output file resolution |
-| `Header_Files/Debug.hpp` | Output categories (`DBG`), `SAM_DEBUG` parsing, run statistics |
-| `Header_Files/Layout_Files.hpp` | Reading `.rect` files and exporting results |
-| `Header_Files/Layout_Connectivity.hpp` | `electricallyAdjacent`, via registry, per-layer/net caches |
-| `Header_Files/Ports_Paths.hpp` | Port selection and path shaping |
-| `Header_Files/Router.hpp` | Route pairs, `attemptRoutePair` (bidirectional tile search), `routeLayer` |
+| `SAM_Route.cpp` | `main`: options, load, plan contacts, route poly and li, rip-up, finalize, cleanup, export |
+| `Header_Files/Options.hpp` | Command line, folder mode, picture output |
+| `Header_Files/Conf.hpp`, `Rules.hpp` | `.conf` reader and the design rules built from it |
+| `Header_Files/Corner_Stitch.hpp` | The tile structure, insertion, exact deletion, neighbour walks, bloating |
+| `Header_Files/Layers.hpp` | Layer IDs, via stacks and sizes, net-name registry |
+| `Header_Files/Layout_Files.hpp`, `Layout_Connectivity.hpp` | Reading and writing `.rect`, electrical adjacency, via registry |
+| `Header_Files/Gate_Stubs.hpp` | Gate end caps as ports |
+| `Header_Files/Ports_Paths.hpp` | Port selection, path shaping |
+| `Header_Files/Search.hpp` | A\*, look-ahead and interval searches |
+| `Header_Files/Router.hpp` | Route pairs, `attemptRoutePair`, smoothing, spacing check, `routeLayer` |
+| `Header_Files/RipUp.hpp` | Wire log, rip-up and re-route |
 | `Header_Files/Switch_Routing.hpp` | The via engine, switch routing, interlayer vias |
+| `Header_Files/Cleanup.hpp` | Notch / short-edge fill, tile merge |
+| `Header_Files/Debug.hpp` | `DBG` categories, `STATS` |
 
 > `Router.hpp` and `Switch_Routing.hpp` call into each other, so include them together.
 
@@ -206,18 +154,18 @@ The code is split by job:
 
 ```mermaid
 flowchart TD
-    L[load .rect into 3 planes] --> P[route polysilicon]
-    P --> M[route M1]
-    M -->|direct route fails or is too long| S[switch routing:<br/>via, route on LI, via]
-    S --> M
-    M --> I[interlayer vias:<br/>poly to LI to M1 per net]
-    I --> R[re-route M1 to join the new pads]
-    R --> F[finalizeVias: cut contacts]
-    F --> X[export .rect and .sam]
+    L[load .rect into 3 planes<br/>rules from layout.conf] --> D[diffusion li pads + planned poly contacts]
+    D --> P[route polysilicon]
+    P --> M[route li<br/>met1 only as an escape]
+    M -->|a net is stuck| R[rip up the blocker's wires,<br/>route the stuck net first, re-route]
+    R --> M
+    M --> F[finalizeVias: cut contacts]
+    F --> C[cleanup: fill notches and short edges]
+    C --> X[export routed .rect<br/>+ optional picture]
 ```
 
-Each layer is routed for several iterations. Iteration 1 pairs tiles that line up in X, iteration 2 in Y, and later ones take nearest-neighbour
-pairs, so a stuck pair gets retried differently.
+Each layer is routed for up to 8 iterations. Iteration 1 pairs tiles that line up in X, iteration 2 in Y, and later ones take nearest-neighbour pairs,
+so a stuck pair is retried differently. For each pair the search is run from the best ports; a finished path is smoothed and spacing-checked before it is committed.
 
 ---
 
@@ -227,135 +175,129 @@ pairs, so a stuck pair gets retried differently.
 # build
 g++ -std=c++17 -O2 SAM_Route.cpp -o Route
 
-# route one cell: poly first, then metal
+# route one cell (poly + li; the main metal is always routed)
 ./Route -i Test_Cells/_0_0syn_0_0MUX2X1.rect -l polysilicon,m2
 
-# draw the result
-python3 Visualize_Tiles.py
+# route every cell in a folder, into its own folder, with a PDF picture of each
+./Route -i Test_Cells -o Output_Rects -p -l polysilicon,m2
 
-# quiet run with a one-line quality summary
-SAM_DEBUG=summary ./Route -i Test_Cells/_0_0syn_0_0MUX2X1.rect -l polysilicon,m2 2>&1 | grep STATS
+# look-ahead search, 3 moves ahead; quiet run with the one-line summary
+SAM_DEPTH=3 SAM_DEBUG=summary ./Route -i Test_Cells/_0_0syn_0_0MUX2X1.rect -l polysilicon,m2 2>&1 | grep STATS
 ```
 
-Command-line options (`./Route -h` prints them):
+| Option | Meaning |
+|:------:|---------|
+| `-i` | unrouted cell: a file, a cell name looked up in `rect_outinitdir` of `prs2net.conf`, or a **folder** (every `.rect` in it) |
+| `-o` | output folder (default `Output_Rects/`, file is `<cell>.rect`) or a file name ending in `.rect` |
+| `-c` | folder with `layout.conf` and `prs2net.conf` (default: current folder, then `$ACT_HOME/conf/<tech>/`) |
+| `-T` | technology name (default `sky130l`) |
+| `-l` | layers to route, as named in `layout.conf` (default `polysilicon`; the main metal is always added) |
+| `-p` | also write `<cell>.pdf`, a picture of the routed cell (needs python3 with matplotlib) |
+| `-h` | usage |
 
-| option | meaning |
-|---|---|
-| `-i <cell or folder>` | unrouted cell: a file, or just a cell name, which is looked up in `rect_outinitdir` of `prs2net.conf` (where ACT writes unrouted cells). A **folder** routes every `.rect` in it (then `-o` must be a folder), e.g. `./Route -i Test_Cells -o results/` |
-| `-o <folder or file.rect>` | where the routed cell goes. A folder gets `<cell>.rect`; default folder is `Output_Rects/`. The folder is created if missing. |
-| `-c <folder>` | folder with `layout.conf` and `prs2net.conf`. Without it: the current folder first, then `$ACT_HOME/conf/<tech>/` |
-| `-T <tech>` | technology name for the `$ACT_HOME/conf/<tech>/` lookup (default `sky130l`) |
-| `-p` | also draw `<cell>.pdf` (a picture of the routed cell) next to the routed `.rect`; needs python3 + matplotlib |
-| `-l <layers>` | layers to route, names as in `layout.conf` (default `polysilicon`; metal is always routed) |
+The old form `Route cell.rect polysilicon,m2` still works.
 
-The old form `./Route cell.rect polysilicon,m2` still works. The ACT folder for routed cells (`rect_inpath`)
-is never written to unless you pass it with `-o`.
+Outputs: `Output_Rects/<cell>.rect` (routed layout, contacts included), `SAM_Files/plane{0,1,2}_routed.sam` (the tile planes) and, with `-p`, `<cell>.pdf`.
 
-Layer use: li is the main routing layer and met1 is only an escape layer (a net hops li -> met1 -> li when li is blocked or the detour is
-long, `SAM_HOP_ADD`, default 20), so met1 stays free for the routers above the cell. `SAM_MET1_FIRST=1` gives the older met1-first behaviour.
+### Environment switches
 
-Contacts: the output carries the contact cuts. Diffusion pads get an `ndc` / `pdc` cut, and every net that joins poly to li gets
-a poly contact (`pc`). The poly contacts are planned before any routing starts, while the gate stubs are free, so the routers work around
-them; a pad sits flush on a gate stub where it can, otherwise a short poly bridge joins them. A hop `mcon` may sit exactly on a
-diffusion cut (one stacked contact). See `Changes/Batch_22.md`. `SAM_MET1_FIRST=1` does not plan the contacts early yet and shows opens.
-
-Safety nets (Batch 23): when the look-ahead search finds no route, the complete search decides whether one exists (`SAM_NO_FALLBACK=1` turns this off);
-every finished wire is checked against the real layout for spacing to other nets (`SAM_NO_SPACING_CHECK=1`); a route that starts sideways and comes
-back under its own start shape is re-started from the nearer port (`SAM_NO_HEAD_CUT=1`). The temporary pads used to price via sites are removed exactly;
-`SAM_KEEP_TEST_PADS=1` keeps the older behaviour, where they stay and are reused (routes about 1.5 % shorter, stray metal).
-
-Outputs:
-
-- `Output_Rects/<cell>.rect`: the routed layout, contacts included (or where `-o` says)
-- `SAM_Files/plane{0,1,2}_routed.sam`: the three tile planes (folder is created if missing)
-- `layout.pdf`: a picture of the planes (via `Visualize_Tiles.py`)
-
-Helper scripts are in `Scripts/`:
-
-| Script | Does |
-|--------|------|
-| `Run_Flow.sh` | build, route one cell, visualise |
-| `Test_All.sh` | build, route every cell in `Test_Cells/`, produce a PDF per cell |
-| `Compare_All.sh` | regression check: `save` stores results for every cell, `check` re-runs and reports any difference |
+| Variable | Effect |
+|----------|--------|
+| `SAM_DEPTH=n` | look-ahead search, `n` steps ahead |
+| `SAM_INTERVAL=1` | interval search |
+| `SAM_RIPUP=n` | rip-up attempts per run (default 12, `0` = off) |
+| `SAM_BEND=n` | price of a bend in the search (default 4) |
+| `SAM_HOP_ADD=n` | how much longer a li route may be before met1 is used as an escape |
+| `SAM_NO_CLEANUP=1` | skip the cleanup pass |
+| `SAM_NO_GATE_STUBS=1` | do not use gate stubs as ports |
+| `SAM_NO_HEAD_CUT=1`, `SAM_NO_FALLBACK=1`, `SAM_NO_SPACING_CHECK=1` | turn off one safety net (for comparison) |
+| `SAM_NO_SMOOTH=1`, `SAM_NO_LAND=1`, `SAM_NO_SLIDE=1` | turn off path smoothing steps |
+| `SAM_KEEP_TEST_PADS=1` | leave the temporary via test pads in the layout |
+| `SAM_MET1_FIRST=1` | the older met1-first behaviour (not maintained) |
+| `SAM_DEBUG=...` | output categories |
 
 ---
 
-## Results so far
+## Scripts and tools
 
-Run over the 38 cells in `Test_Cells/`. "Fail lines" (dead fronts) counts failed searches printed by the router. Many are retried and succeed,
-so it is a measure of search effort, not of final failures.
+Run scripts from the folder that contains `SAM_Route.cpp`.
 
-**The via rework** (the version just before it, V1 plus early fixes, against V2 at that point):
+| Script | Does |
+|--------|------|
+| `Scripts/Run_Flow.sh [cell]` | build, route one cell, write its `.rect` and a PDF picture |
+| `Scripts/Sweep.sh [--check] [--drc] [--pdf DIR] [VAR=val ...]` | build, route all cells with the given switches and print **one summary line**; use it as the regression check (length, vias, rip-ups, unrouted); `--check` adds connectivity, `--drc` adds magic DRC, `--pdf DIR` keeps routed cells and pictures |
+| `Tools/drc_magic.sh` | magic's own DRC on routed `.rect` files (needs ACT and magic, `$ACT_HOME` set) |
+| `Tools/check_connectivity.py` | opens, shorts and missing nets of a routed cell |
+| `Tools/make_variants.py` | mirrored and shifted variants of every cell, to expose hidden direction assumptions |
+| `Tools/dump_rules.cpp` | prints the rules read from a `layout.conf` |
+| `Visualize_Tiles.py` | draws the three planes of the last run |
 
-| | Before | After |
-|---|:---:|:---:|
-| Cells that hit the 40 s timeout | 3 | **0** |
-| Cells where M1 did not finish | 3 | **1** |
-| Total fail lines | 11,159 | **341** |
-| Cells with zero fail lines | 22 | **24** |
-| Wall time for all 38 cells | ~132 s | **~12 s** |
+Example, the full check of all 38 cells:
 
-**Router improvements since** (measured with the `STATS` line, totals over all 38 cells):
+```bash
+export ACT_HOME=/path/to/act PATH=$ACT_HOME/bin:$PATH
+./Scripts/Sweep.sh --check --drc                 # A*
+./Scripts/Sweep.sh --check --drc SAM_DEPTH=3     # look-ahead
+```
 
-| | Via rework | Now |
-|---|:---:|:---:|
-| Total wire length (poly / LI / M1) | 7314 (967 / 1743 / 4604) | **7218** (884 / 1815 / 4519) |
-| Vias | 107 | **103** |
-| Bends | 510 | 512 |
-| Dead fronts | 341 | 367 |
-| M1 unfinished | 1 | 1 |
+---
 
-The length and via gains come from the port-direction cost (mostly `MUX2X1`, 550 down to 397 length). Dead fronts rose a little with it
-(341 to 368); the corner-contact fix then adds about 10 units of wire, because the router now routes pairs it used to treat as already connected.
-The one cell where M1 still does not finish is `g0n1n2naa_01ox0` (see below).
+## Results
 
-### Things we tried that did not pay off
+38 cells in `Test_Cells/`, li first, cleanup on, magic DRC and connectivity checked. Lengths are routed centreline totals over all cells.
 
-Recorded so they are not tried again by accident:
+| Search | Wire length | Vias | Rip-ups | Unrouted nets | DRC errors |
+|---|:---:|:---:|:---:|:---:|:---:|
+| A\* (default) | 6729 | 113 | 8 | **0** | **0** |
+| Look-ahead, depth 3 | **6674** | 107 | 1 | **0** | **0** |
+| Interval | 6709 | - | 6 | **0** | **0** |
 
-- **Tie-break rules for equal-cost neighbours** (keep direction, line up with target, prefer wider tile): no change. Exact ties happened only 95 times across all runs.
-- **A bend penalty in the main neighbour cost:** worse. From a penalty of 4 upward dead fronts rose from about 370 to over 3000 and more cells failed to finish.
-- **Raising the 50-alternation cap on the search to 500:** no change. The cap is never reached.
-- **Ordering route pairs by the real gap between tiles instead of corner distance:** the pair order changed in 14 cells but the layouts came out identical.
-- **Not stopping the path insertion at the first electrical contact:** no measurable change.
+Connectivity (opens, shorts) is clean in every mode. With `SAM_KEEP_TEST_PADS=1` the totals are 6644, 6584 and 6569.
+The longer-term worry about a search mode making the rest of the tool pointless is not borne out so far: depth 3 gives the shortest wire *and* the fewest rip-ups.
+
+**Mirrored and shifted cells.** `Tools/make_variants.py` makes 76 variants of the test cells. Every mode gives 0 DRC errors on them, but a few cells still leave a net unrouted:
+`MUX2X1__mx` and `XNOR2X1__mx` (A\*, depth 3), `ggc3n12x0__mx` (depth 3), `XNOR2X1__mx` (interval). Mirroring changes how odd wire widths round and which of two equal choices is taken first;
+which of the two matters has not been measured yet.
+
+Per-change numbers and the experiments that were rejected are in `Changes/Batch_*.md`; `CHANGES.md` is the index.
 
 ---
 
 ## Known limitations
 
-- **No rip-up yet.** A net routed early can wall off a later net. In `g0n1n2naa_01ox0`, net 1's interlayer via sits below the cell,
-  so its M1 wire runs through the middle and net 3 cannot cross it. V1's metal switch could rip up blocking LI; the unified V2 version does not.
-- **Greedy search.** `attemptRoutePair` advances the two fronts by smallest Manhattan distance and breaks ties by a fixed
-  direction order. It does not compare complete candidate paths.
-- **Bloat is not refreshed after each via**, so the second via of a pair may be tested against slightly stale spacing.
-- **Paths are not smoothed.** Jogs, staircases and detours remain. Across all cells 65 of 351 routes contain a short jog (a 1-2 unit sideways step
-  between two parallel runs). It comes from the exit point chosen when the walk enters the next tile, not from the horizontal/vertical preference.
+- A handful of mirrored variants leave one net unrouted (above).
+- Look-ahead tile marking is path dependent, which is why it needs the A\* fallback.
+- Test pads: the clean default costs about 1 to 2 % more wire than reusing the stray pads.
+- `SAM_MET1_FIRST=1` places poly contacts late and still shows opens.
+- UBSan reports signed overflow of a maximum-value sentinel in `Corner_Stitch.hpp` (harmless so far, to be fixed).
+- `Switch_Routing.hpp` is long and should be split.
+- Only `sky130l` has been run so far; a second PDK is the real test of the "rules from conf" claim.
 
 ## Roadmap
 
-- [ ] Remove the leftover contact-pointer code now that connectivity comes from the via registry
-- [ ] Rebuild bloated planes after each placed via
-- [ ] Rip-up and re-route, with per-route records so one route can be removed cleanly
-- [ ] Best-first search instead of the greedy walk
-- [ ] Path smoothing: remove the short jogs, merge collinear pieces, add a via-count penalty
-- [ ] Retry a failed port pair once with a different first move, so only failures change
-- [ ] Optional cell bounding box instead of the fixed 0..60 clamp on export
+- [ ] Route supply nets and pins as part of the ACT flow
+- [ ] Make reuse of temporary pads deliberate
+- [ ] Find out why some mirrored cells fail (rounding or tie-breaks)
+- [ ] Run a second technology through `layout.conf`
+- [ ] Split `Switch_Routing.hpp`; remove the remaining global flags
+- [ ] Pack the options for `act` (`-i -o -c -T` with defaults from the ACT config)
 
 ---
 
 ## Changelog
 
-### V2 (in progress)
-- Unified via placement (`placeVia`) and switch routing (`attemptSwitchRouting`)
-- Via shapes moved to a lookup table in `Layers.hpp`
-- Ranked via-site search; reuse of existing exposed LI; clean undo of failed vias
-- Deferred contact carving (`finalizeVias`) and a via registry for cross-layer connectivity
-- Guard against switch routing re-entering itself on the M1 bridge route
-- Header comments and file layout reorganised by job
-- Switchable debug output (`SAM_DEBUG`, `Debug.hpp`) and a compile-out mode (`-DSAM_NO_DEBUG`)
-- `STATS` run summary: wire length, bends, vias, dead fronts
-- Port-pair choice weighs port direction (`facingCost`); ports with no room are filtered once (`portPushOut`)
-- `geomTouch` no longer counts a shared corner point as a connection
+### V3
+- LI first, met1 as an escape layer; A\*, look-ahead and interval searches; rip-up and re-route
+- Path smoothing, head cut, spacing check on the real plane, A\* fallback for look-ahead
+- Rules read from `layout.conf` / `prs2net.conf`; command-line options and folder mode; output in its own folder
+- Gate stubs as ports; diffusion and poly contact cuts written; cleanup pass
+- Exact removal of test via pads (`SAM_KEEP_TEST_PADS=1` for the old way)
+- magic DRC, connectivity check, variant generator and sweep script
+
+### V2
+- Unified via placement (`placeVia`) and switch routing (`attemptSwitchRouting`); via lookup table; ranked via sites
+- Deferred contact carving (`finalizeVias`), via registry, clean undo of failed vias
+- Switchable debug output (`SAM_DEBUG`) and `STATS` line; port-direction cost; corner contact no longer a connection
 
 ### V1
 - Initial modular version: corner-stitch planes, bidirectional tile router, poly/M1 switch routing through LI, interlayer via stacks
