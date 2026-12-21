@@ -1,0 +1,17 @@
+bbox 0 0 32 60
+rect in[0] polysilicon 13 3 15 5
+rect # ntransistor 13 5 15 20
+rect out ndiffusion 15 5 20 20
+rect GND ndiffusion 8 5 13 20
+rect in[0] polysilicon 13 20 15 27
+rect # ptransistor 13 27 15 50
+rect out pdiffusion 15 27 20 50
+rect Vdd pdiffusion 8 27 13 50
+rect in[0] polysilicon 13 50 15 52
+rect out m1 16 6 19 49
+rect GND m1 9 6 12 11
+rect Vdd m1 9 44 12 49
+rect Vdd pdc 9 45 12 48
+rect GND ndc 9 7 12 10
+rect out ndc 16 7 19 10
+rect out pdc 16 45 19 48

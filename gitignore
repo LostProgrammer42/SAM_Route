@@ -1,0 +1,19 @@
+# build output
+Route
+*.o
+
+# results of a run
+Output_Rects/
+SAM_Files/
+layout.pdf
+.regress_check/
+Baseline/
+
+# magic DRC work folder (made by Tools/drc_magic.sh)
+drc_work/
+
+# python / editor
+__pycache__/
+*.pyc
+.vscode/
+.DS_Store

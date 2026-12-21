@@ -1,0 +1,25 @@
+# Change log (working copy) — each entry must be approved before it counts
+
+- [Batch 1](Changes/Batch_1.md) — Step 1a: read the rules from layout.conf (NEW FILES ONLY, router untouched)
+- [Batch 2](Changes/Batch_2.md) — Step 1b: the router reads its numbers from Rules (output identical)
+- [Batch 3](Changes/Batch_3.md) — Step 2: bloat derived from the rules (output identical)
+- [Batch 4](Changes/Batch_4.md) — Step 3: layer names follow layout.conf, at the file boundary only
+- [Batch 5](Changes/Batch_5.md) — via placer follows the poly-contact rule
+- [Batch 6](Changes/Batch_6.md): `Cleanup.hpp`, fills notches and steps; magic errors 65 -> 13
+- [Batch 7](Changes/Batch_7.md): coalesce fix, A* search (`Search.hpp`), path straightening; all 38 cells finish, bends 538 -> 436
+- [Batch 8](Changes/Batch_8.md): studies, off by default: interval search (`SAM_INTERVAL=1`), placement pre-pass (`Tools/reorder.py`)
+- [Batch 9](Changes/Batch_9.md): rip-up and re-route (`SAM_RIPUP=n`), two stale-pointer fixes
+- Batch 10: Euler re-chaining pre-pass study (Python only, router unchanged) - see Changes/Batch_10.md
+- Batch 11: rip-up widened (all victims, pairs, restart) and on by default - see Changes/Batch_11.md
+- Batch 12: gate stubs as ports + connectivity checker - see Changes/Batch_12.md
+- Batch 13: wires land on the middle of the metal they join - see Changes/Batch_13.md
+- Batch 14: one picture of the wire, poly bloat trim removed - see Changes/Batch_14.md
+- Batch 15: four hidden bugs found while chasing unrouted nets - see Changes/Batch_15.md
+- Batch 16: Scripts/Sweep.sh - see Changes/Batch_16.md
+- Batch 17: layer hop taken when the detour is longer than two vias are worth - see Changes/Batch_17.md
+- Batch 18: slide ports along pads to remove Z-jogs - see Changes/Batch_18.md
+- Batch 19: quality rip-up tried (two rounds), not better on all fronts, removed; code identical to v18 - see Changes/Batch_19.md
+- Batch 20: command-line options (-i -o -c -T -l), output keeps input bbox, LEGACY_POLY_PAD_EXTRA_H removed - see Changes/Batch_20.md
+- Batch 21: li first (met1 only as escape layer), met1 wire -77 %, SAM_MET1_FIRST=1 for the old way - see Changes/Batch_21.md
+- Batch 22: contact cuts on diffusion and poly written, poly contacts planned before routing, cleanup only where magic needs it - see Changes/Batch_22.md
+- Batch 23: look-ahead fallback, spacing check on every wire, head cut, exact removal of test pads (SAM_KEEP_TEST_PADS=1 for the old way) - see Changes/Batch_23.md
