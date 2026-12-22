@@ -23,6 +23,7 @@
 #pragma once
 #include <bits/stdc++.h>
 #include "Ports_Paths.hpp"
+#include "Boundary.hpp"
 using namespace std;
 
 // Cache of every filled tile as a RectRecord, grouped by layer (attr). Rebuilt by
@@ -197,6 +198,8 @@ vector<ViaSite> findViaSites(CornerStitch* bloatedRoots[3], ViaStack stack, unsi
 struct PadUndo { int plane; PadRect pad; bool wasEmpty; vector<PadRect> added; };   // wasEmpty: nothing was in the pad area before
 
 // The empty parts of the rectangle (x, y, w, h) on this plane, as rectangles.
+inline bool oldViaLink() { static const bool v = getenv("SAM_OLD_VIA_LINK") != nullptr; return v; }
+
 vector<PadRect> emptyPartsOf(CornerStitch* root, const PadRect& pr) {
     vector<PadRect> out;
     for (auto* t : tilesInRect(root, pr.x, pr.y, pr.w, pr.h)) {
@@ -342,6 +345,7 @@ void rebuildBloatedPlanes(CornerStitch* planeRoots[3], CornerStitch* bloatedRoot
     for (auto& kv : rectsByLayer)
         for (auto& r : kv.second)
             insertTileRect(bloatedRoots[r.plane], r.lx, r.ly, r.wx, r.wy, r.attr, r.net, r.virt);
+    for (int p = 0; p < 3; ++p) addBoundaryFrame(bloatedRoots[p]);      // the wall round the cell (Boundary.hpp)
 
     static const vector<string> allLayers = {"ndiff","pdiff","ntransistor","ptransistor","polysilicon","m1","li"};
     for (const auto& layer : allLayers) {
@@ -415,7 +419,7 @@ void sortSitesByBridgeCost(vector<ViaSite>& sites, CornerStitch* planeRoots[3], 
                 CornerStitch* pad = findTileContaining(planeRoots[anchor.plane], s.x + rule.padW / 2.0, s.y + rule.padH / 2.0);
                 if (a && pad && electricallyAdjacent(pad, a)) cost = 0;           // touches already: no bridge needed
                 else if (a) {
-                    RoutePair link = { a->getllx(), a->getlly(), s.x, s.y, net };
+                    RoutePair link = { a->getllx(), a->getlly(), (pad && !oldViaLink()) ? pad->getllx() : s.x, (pad && !oldViaLink()) ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad (SAM_OLD_VIA_LINK=1: the old corner)
                     dryRunRoute = true; dryRunCost = -1;
                     bool ok = attemptRoutePair(link, anchor.plane, planeRoots, bloatedRoots, rects, 0, false, false, true, true);
                     dryRunRoute = false;
@@ -480,7 +484,7 @@ bool placeViaStack(CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
             continue;
         }
         if (!pad || !electricallyAdjacent(pad, a)) {
-            RoutePair link = { a->getllx(), a->getlly(), s.x, s.y, net };
+            RoutePair link = { a->getllx(), a->getlly(), (pad && !oldViaLink()) ? pad->getllx() : s.x, (pad && !oldViaLink()) ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad (SAM_OLD_VIA_LINK=1: the old corner)
             if (!attemptRoutePair(link, anchor.plane, planeRoots, bloatedRoots, rectsByLayer, 0, false, false, true, true)) {
                 DBG(D_VIA) << "Via bridge failed at (" << s.x << "," << s.y << "), trying next site\n";
                 viaRecords.pop_back();

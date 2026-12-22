@@ -1,0 +1,7 @@
+import "lib_snn.act";
+defproc test ()
+{
+  lib::snn::spike_source<784> source;
+  lib::snn::mnist_mlp net(.I=source.O);
+  lib::snn::spike_sink<10> sink(.I=net.O);
+}

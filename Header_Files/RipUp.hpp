@@ -20,6 +20,22 @@ inline vector<WireRec> wireLog;                      // every wire rectangle the
 inline unordered_set<unsigned int> routeFirst;       // nets that must be tried before the others (the ones just freed up for)
 inline unordered_map<unsigned int, int> ripCount;    // how often each net has been ripped (a net is ripped at most twice)
 
+// One committed route (a pair of ports joined by one path): its length, bends and the straight distance between its ports.
+// Kept so that a route can be taken back out of the run statistics when its net is ripped up, and so that
+// routes much longer than their ports are apart can be found.
+struct RouteRec {
+    int plane;
+    unsigned int net;
+    long len, bends, ideal;
+    long srcX, srcY, dstX, dstY;
+    bool alive = true;
+};
+inline vector<RouteRec> routeLog;
+
+inline void logRoute(int plane, unsigned int net, long len, long bends, long ideal, long sx, long sy, long dx, long dy) {
+    routeLog.push_back({plane, net, len, bends, ideal, sx, sy, dx, dy, true});
+}
+
 inline void logWire(int plane, long lx, long ly, unsigned long wx, unsigned long wy, unsigned int net, unsigned int attr) {
     wireLog.push_back({plane, lx, ly, (long)wx, (long)wy, net, attr, true});
 }
@@ -73,19 +89,20 @@ struct Snapshot {
     vector<ViaRecord> vias;
     unordered_map<int, unordered_set<unsigned int>> fullyRouted;
     unordered_map<int, vector<RectRecord>> rects;
+    vector<RouteRec> routes;
     RunStats stats;
 };
 
 inline Snapshot takeSnapshot(CornerStitch* planeRoots[3], const unordered_map<int, vector<RectRecord>>& rects) {
     Snapshot s;
     for (int i = 0; i < 3; ++i) s.planes[i] = cloneGraph(planeRoots[i]);
-    s.wires = wireLog; s.vias = viaRecords; s.fullyRouted = fullyRoutedNetsByAttr; s.rects = rects; s.stats = runStats;
+    s.wires = wireLog; s.routes = routeLog; s.vias = viaRecords; s.fullyRouted = fullyRoutedNetsByAttr; s.rects = rects; s.stats = runStats;
     return s;
 }
 
 inline void restoreSnapshot(Snapshot& s, CornerStitch* planeRoots[3], unordered_map<int, vector<RectRecord>>& rects) {
     for (int i = 0; i < 3; ++i) { freeGraph(planeRoots[i]); planeRoots[i] = s.planes[i]; s.planes[i] = nullptr; }
-    wireLog = s.wires; viaRecords = s.vias; fullyRoutedNetsByAttr = s.fullyRouted; rects = s.rects;
+    wireLog = s.wires; routeLog = s.routes; viaRecords = s.vias; fullyRoutedNetsByAttr = s.fullyRouted; rects = s.rects;
     for (int i = 0; i < 3; ++i) { runStats.length[i] = s.stats.length[i]; runStats.bends[i] = s.stats.bends[i]; runStats.routes[i] = s.stats.routes[i]; }   // routes that were taken back do not count
 }
 
@@ -167,6 +184,10 @@ inline void ripUpNet(int layerAttr, unsigned int net, CornerStitch* planeRoots[3
     int plane = layerNameToPlane(attrToLayerName(layerAttr));
     for (WireRec& w : wireLog)
         if (w.alive && w.plane == plane && w.net == net) { removeWire(planeRoots[plane], w); w.alive = false; }
+    for (RouteRec& r : routeLog)                                        // its routes no longer count in the statistics
+        if (r.alive && r.plane == plane && r.net == net) {
+            runStats.length[plane] -= r.len; runStats.bends[plane] -= r.bends; runStats.routes[plane]--; r.alive = false;
+        }
     restoreNetPads(layerAttr, net, planeRoots);
     ripCount[net]++;
     fullyRoutedNetsByAttr[layerAttr].erase(net);

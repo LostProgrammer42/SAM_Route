@@ -232,7 +232,11 @@ inline bool wireKeepsSpacing(const vector<Point>& path, CornerStitch* realRoot, 
         long lx = min(a.x, b.x) - lo - sp, ux = max(a.x, b.x) + hi + sp;
         long ly = min(a.y, b.y) - lo - sp, uy = max(a.y, b.y) + hi + sp;
         for (auto* t : tilesInRect(realRoot, lx, ly, ux - lx, uy - ly))
-            if (t && !t->isSpace() && sameConductor(t->getAttr()) && t->getNet() != src->getNet() && t->getNet() != unnamed) return false;
+            if (t && !t->isSpace() && sameConductor(t->getAttr()) && t->getNet() != src->getNet() && t->getNet() != unnamed) {
+                DBG(D_SEARCH) << "  too close: segment (" << a.x << "," << a.y << ")-(" << b.x << "," << b.y << ") to net " << t->getNet() << " tile ("
+                              << t->getllx() << "," << t->getlly() << ")-(" << t->geturx() << "," << t->getury() << ") attr " << t->getAttr() << " spacing " << sp << "\n";
+                return false;
+            }
     }
     return true;
 }
@@ -277,6 +281,31 @@ inline void takeBackWires(CornerStitch*& root, size_t from) {
 
 // attemptRoutePair: route a single RoutePair on the specified plane only
 // Default values of some args given in function decalration in Switch_Routing.hpp
+// A hop (two vias and a wire on the other layer) is taken when the direct route is long. But the hop's own wire can be
+// just as long: then it only adds two vias. So the hop is tried for real, and kept only if its wire plus the price of
+// its vias beats the direct route we already had. Otherwise everything the hop did is taken back and the caller
+// goes on with the direct route. SAM_HOP_ALWAYS=1 keeps every hop that works (the old behaviour).
+// How you'd explain it: "don't pay for two vias unless they save wire."
+inline bool hopIfItPaysOff(const RoutePair& rpair, int iter, int anchorPlane, CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
+                           unordered_map<int, vector<RectRecord>>& rects, long directCost) {
+    static const bool always = getenv("SAM_HOP_ALWAYS") != nullptr;
+    if (always) return attemptSwitchRouting(rpair, iter, anchorPlane, planeRoots, bloatedRoots, rects);
+    const long VIA_COST = 10, MARGIN = 4;                                 // two vias = 20 = HOP_WORTH_LENGTH
+    auto wireNow = [&]() { return runStats.length[0] + runStats.length[1] + runStats.length[2]; };
+    Snapshot before = takeSnapshot(planeRoots, rects);
+    vector<DiffusionContact> contactsBefore = diffusionContacts;
+    const long wireBefore = wireNow();
+    const size_t viasBefore = viaRecords.size();
+    if (!attemptSwitchRouting(rpair, iter, anchorPlane, planeRoots, bloatedRoots, rects)) { dropSnapshot(before); return false; }
+    long hopCost = (wireNow() - wireBefore) + VIA_COST * (long)(viaRecords.size() - viasBefore);
+    if (hopCost + MARGIN <= directCost) { dropSnapshot(before); return true; }
+    DBG(D_SUMMARY) << "hop for net " << netList[rpair.net] << " not worth it: hop " << hopCost << " vs direct " << directCost << " (taken back)\n";
+    restoreSnapshot(before, planeRoots, rects);
+    diffusionContacts = contactsBefore;
+    rebuildRectsByLayer(planeRoots, rects);
+    return false;
+}
+
 bool attemptRoutePair(
     const RoutePair &rpair,
     int routePlane,
@@ -294,7 +323,7 @@ bool attemptRoutePair(
     CornerStitch* dst = findTileContaining(planeRoots[routePlane], rpair.dst_x, rpair.dst_y);
     if (!src || !dst) { DBG(D_SEARCH) << "pair skipped: tile not found\n"; return false; }
     if (src->isSpace() || dst->isSpace() || src->getNet() != rpair.net || dst->getNet() != rpair.net) {
-        DBG(D_SEARCH) << "pair skipped: the shape this pair was made for has moved\n";   // earlier wires of this pass changed the tiles
+        DBG(D_SEARCH) << "pair skipped: the shape this pair was made for has moved\n";
         return false;
     }
     if (electricallyAdjacent(src, dst)) {
@@ -310,6 +339,7 @@ bool attemptRoutePair(
             insertTileRect(bloatedRoots[r.plane], r.lx, r.ly, r.wx, r.wy, r.attr, r.net, r.virt);
         }
     }
+    for (int p = 0; p < 3; ++p) addBoundaryFrame(bloatedRoots[p]);      // the wall round the cell (Boundary.hpp)
     
     // Bloating (per-plane)
     vector<string> allLayers = {"ndiff","pdiff","ntransistor","ptransistor","polysilicon","m1", "li"};
@@ -741,7 +771,7 @@ bool attemptRoutePair(
             if (excessive && try_switch && routePlane == 0) {
                 DBG(D_SEARCH) << "Route found but cost " << totalCost << " >> ideal " << ideal
                     << " ; shoudld do switch routing for net " << rpair.net << "\n";
-                if (attemptSwitchRouting(rpair, iter, 0, planeRoots, bloatedRoots, rectsByLayer)) return true;
+                if (hopIfItPaysOff(rpair, iter, 0, planeRoots, bloatedRoots, rectsByLayer, (long)totalCost)) return true;
                 // The attempt moved tiles around, so the tile pointers held here may be stale: start the pair again, without switch routing.
                 return attemptRoutePair(rpair, routePlane, planeRoots, bloatedRoots, rectsByLayer, iter, false, bloat_src, advance_routepair, attemptedMetalSwitch);
 
@@ -749,7 +779,7 @@ bool attemptRoutePair(
             if (excessive_m && try_switch && routePlane == mainMetalPlane()) {
                 DBG(D_SEARCH) << "Route found but cost " << totalCost << " >> ideal " << ideal
                     << " ; shoudld do switch routing for net " << rpair.net << "\n";
-                if (attemptSwitchRouting(rpair, iter, routePlane, planeRoots, bloatedRoots, rectsByLayer)) return true;
+                if (hopIfItPaysOff(rpair, iter, routePlane, planeRoots, bloatedRoots, rectsByLayer, (long)totalCost)) return true;
                 // The attempt moved tiles around, so the tile pointers held here may be stale: start the pair again, without switch routing.
                 return attemptRoutePair(rpair, routePlane, planeRoots, bloatedRoots, rectsByLayer, iter, false, bloat_src, advance_routepair, attemptedMetalSwitch);
 
@@ -769,6 +799,11 @@ bool attemptRoutePair(
                     slidePortToStraighten(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     slidePortToStraighten(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                 }
+                static const bool noArm = getenv("SAM_NO_ARM") != nullptr;
+                if (!noArm) {
+                    slideArmOntoPad(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    slideArmOntoPad(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                }
                 if (!noLand) {
                     landWholeWidth(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     landWholeWidth(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
@@ -779,6 +814,7 @@ bool attemptRoutePair(
             // statistics for the run summary
             long len, nb; pathStats(pathPiecesG, len, nb);
             runStats.length[routePlane] += len; runStats.bends[routePlane] += nb; runStats.routes[routePlane]++;
+            logRoute(routePlane, src->getNet(), len, nb, ideal, bestSrc.x, bestSrc.y, bestDst.x, bestDst.y);
 
             DBG(D_SEARCH) << bestSrc.x << "," << bestSrc.y << " " << bestDst.x << "," << bestDst.y << " : Routed \n";
             for (size_t i = 0; i < pathPiecesG.size(); i++) {
@@ -1008,4 +1044,158 @@ inline bool ripUpAndReroute(int layer, CornerStitch* planeRoots[3], CornerStitch
         rebuildRectsByLayer(planeRoots, rectsByLayer);
     }
     return false;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Quality pass: routes that are much longer than the distance between their ports are usually walled in by another
+// net's wire that was laid first. For each such route, try taking out the net and the wire that is in the way,
+// route the detoured net first, then the other one again. Keep it only if everything is still connected and the layer
+// got shorter (length + a price per bend). Otherwise the planes are put back exactly as they were.
+// How you'd explain it: "if a wire goes the long way round because another wire is in its way, let it go first."
+
+// What is on one plane, as one number: length plus a price per bend of every live route.
+inline long routeScore(int plane) {
+    const long BEND_PRICE = 4;
+    long s = 0;
+    for (const RouteRec& r : routeLog) if (r.alive && r.plane == plane) s += r.len + BEND_PRICE * r.bends;
+    return s;
+}
+
+// A net that has vias (it hopped layers) is left alone: its wires on the other layers depend on this one.
+// li first: the poly contacts are planned before routing and stay put when li wires are ripped, so they do not count.
+inline bool netHasVias(unsigned int net, unsigned int layer) {
+    for (const ViaRecord& v : viaRecords)
+        if (v.net == net && !(layer == L_LI && v.stack == VIA_POLY_LI)) return true;
+    return false;
+}
+
+inline int improveDetours(int layer, CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
+                          unordered_map<int, vector<RectRecord>>& rectsByLayer, int maxIters, int maxTrials) {
+    static const long WORTH = getenv("SAM_QUALITY_WORTH") ? atol(getenv("SAM_QUALITY_WORTH")) : 8;            // a detour must be this much longer than the straight distance to be worth a try
+    const long MARGIN = 4;           // and the result must be at least this much better
+    static const long VIA_PRICE = getenv("SAM_QUALITY_VIA") ? atol(getenv("SAM_QUALITY_VIA")) : 20;   // a via costs as much as a layer hop is worth (HOP_WORTH_LENGTH)
+    int plane = layerNameToPlane(attrToLayerName(layer));
+    if (plane < 0) return 0;
+    int trials = 0, kept = 0;
+    for (int pass = 0; pass < 3 && trials < maxTrials; ++pass) {
+        // the worst detours first
+        vector<pair<long, RouteRec>> bad;
+        for (const RouteRec& r : routeLog)
+            if (r.alive && r.plane == plane && r.len - r.ideal > WORTH) bad.push_back({-(r.len - r.ideal), r});
+        sort(bad.begin(), bad.end(), [](const pair<long, RouteRec>& a, const pair<long, RouteRec>& b) { return a.first < b.first; });
+        bool changed = false;
+        for (auto& entry : bad) {
+            const RouteRec& route = entry.second;
+            if (trials >= maxTrials) break;
+            if (ripCount[route.net] >= 2 || netHasVias(route.net, layer)) continue;
+            // the nets whose wires lie in the box between the two ports (where the straight route would go)
+            long bx0 = min(route.srcX, route.dstX) - 2, bx1 = max(route.srcX, route.dstX) + 2;
+            long by0 = min(route.srcY, route.dstY) - 2, by1 = max(route.srcY, route.dstY) + 2;
+            unordered_map<unsigned int, long> inTheWay;
+            for (const WireRec& w : wireLog) {
+                if (!w.alive || w.plane != plane || w.net == route.net || w.net == getNetId("#")) continue;
+                long ox = max(0L, min(bx1, w.lx + w.wx) - max(bx0, w.lx)), oy = max(0L, min(by1, w.ly + w.wy) - max(by0, w.ly));
+                if (ox * oy > 0) inTheWay[w.net] += ox * oy;
+            }
+            vector<pair<long, unsigned int>> ranked;
+            for (auto& kv : inTheWay) if (ripCount[kv.first] < 2 && !netHasVias(kv.first, layer)) ranked.push_back({-kv.second, kv.first});
+            sort(ranked.begin(), ranked.end());
+            for (size_t k = 0; k < ranked.size() && k < 3 && trials < maxTrials; ++k) {
+                ++trials;
+                unsigned int blocker = ranked[k].second;
+                Snapshot snap = takeSnapshot(planeRoots, rectsByLayer);
+                long before = routeScore(plane) + VIA_PRICE * (long)viaRecords.size();
+                ripUpNet(layer, route.net, planeRoots);
+                ripUpNet(layer, blocker, planeRoots);
+                rebuildRectsByLayer(planeRoots, rectsByLayer);
+                routeFirst.clear(); routeFirst.insert(route.net);
+                for (int it = 1; it <= maxIters; ++it) {
+                    routeLayer(layer, planeRoots, bloatedRoots, rectsByLayer, it);
+                    if (stuckNets(layer, planeRoots, rectsByLayer).empty()) break;
+                }
+                routeFirst.clear();
+                bool connected = stuckNets(layer, planeRoots, rectsByLayer).empty();
+                long after = routeScore(plane) + VIA_PRICE * (long)viaRecords.size();
+                DBG(D_SUMMARY) << "quality: net " << netList[route.net] << " (detour " << route.len - route.ideal << ") with net " << netList[blocker]
+                               << " out of the way: score " << before << " -> " << after << (connected ? "" : ", not connected")
+                               << ((connected && after + MARGIN <= before) ? " (kept)\n" : " (taken back)\n");
+                if (connected && after + MARGIN <= before) { dropSnapshot(snap); ++kept; changed = true; runStats.ripups++; break; }
+                restoreSnapshot(snap, planeRoots, rectsByLayer);
+                rebuildRectsByLayer(planeRoots, rectsByLayer);
+            }
+            if (changed) break;          // the list of detours is out of date: start the pass again
+        }
+        if (!changed) break;
+    }
+    return kept;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Order pass: a net that hopped layers (it has vias) cannot be ripped out alone, but the layer can be routed again from
+// its start with that net FIRST. The start of the layer is remembered, and for each net with a long detour (on any
+// layer) the layer is redone with the net at the front of the queue. Kept only if everything is connected and the
+// whole thing (length + bends + vias) got better, otherwise the finished layer is put back exactly.
+// How you'd explain it: "the net that took the long way round did so because someone else got there first, so let it
+// go first and see whether the total is better."
+
+// Length + bends of every live route on every plane, plus a price per via.
+inline long wholeScore() {
+    long s = 0;
+    for (int p = 0; p < 3; ++p) s += routeScore(p);
+    static const long VIA_PRICE = getenv("SAM_QUALITY_VIA") ? atol(getenv("SAM_QUALITY_VIA")) : 20;
+    return s + VIA_PRICE * (long)viaRecords.size();
+}
+
+// A copy of a snapshot, so that the original can be restored again for the next trial.
+inline Snapshot copySnapshot(const Snapshot& s) {
+    Snapshot c = s;
+    for (int i = 0; i < 3; ++i) c.planes[i] = cloneGraph(s.planes[i]);
+    return c;
+}
+
+inline int improveByOrder(int layer, const Snapshot& layerStart, const vector<DiffusionContact>& contactsAtStart,
+                          CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
+                          unordered_map<int, vector<RectRecord>>& rectsByLayer, int maxIters, int maxTrials) {
+    static const long WORTH = getenv("SAM_ORDER_WORTH") ? atol(getenv("SAM_ORDER_WORTH")) : 16;
+    const long MARGIN = 4;
+    int trials = 0, kept = 0;
+    unordered_set<unsigned int> tried;
+    for (int pass = 0; pass < 3 && trials < maxTrials; ++pass) {
+        vector<pair<long, unsigned int>> victims;                          // (-detour, net): worst first, one entry per net
+        unordered_map<unsigned int, long> worst;
+        for (const RouteRec& r : routeLog)
+            if (r.alive && r.len - r.ideal > WORTH && !tried.count(r.net)) worst[r.net] = max(worst[r.net], r.len - r.ideal);
+        for (auto& kv : worst) victims.push_back({-kv.second, kv.first});
+        sort(victims.begin(), victims.end());
+        bool changed = false;
+        for (auto& v : victims) {
+            if (trials >= maxTrials) break;
+            ++trials; tried.insert(v.second);
+            Snapshot finished = takeSnapshot(planeRoots, rectsByLayer);
+            vector<DiffusionContact> contactsFinished = diffusionContacts;
+            long before = wholeScore();
+            Snapshot start = copySnapshot(layerStart);
+            restoreSnapshot(start, planeRoots, rectsByLayer);
+            diffusionContacts = contactsAtStart;
+            rebuildRectsByLayer(planeRoots, rectsByLayer);
+            routeFirst.clear(); routeFirst.insert(v.second);
+            for (int it = 1; it <= maxIters; ++it) {
+                routeLayer(layer, planeRoots, bloatedRoots, rectsByLayer, it);
+                if (stuckNets(layer, planeRoots, rectsByLayer).empty()) break;
+            }
+            routeFirst.clear();
+            bool connected = stuckNets(layer, planeRoots, rectsByLayer).empty();
+            long after = wholeScore();
+            bool keep = connected && after + MARGIN <= before;
+            DBG(D_SUMMARY) << "order: net " << netList[v.second] << " first (detour " << -v.first << "): score " << before << " -> " << after
+                           << (connected ? "" : ", not connected") << (keep ? " (kept)\n" : " (taken back)\n");
+            if (keep) { dropSnapshot(finished); ++kept; changed = true; runStats.ripups++; break; }
+            restoreSnapshot(finished, planeRoots, rectsByLayer);
+            diffusionContacts = contactsFinished;
+            rebuildRectsByLayer(planeRoots, rectsByLayer);
+        }
+        if (!changed) break;
+    }
+    return kept;
 }

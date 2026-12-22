@@ -35,6 +35,13 @@ int main(int argc, char** argv) {
     viaPlaneRoots = planeRoots;   // lets electricallyAdjacent follow via footprints between planes
 
     loadRectsFromFile(inputFile, planeRoots, bloatedRoots, rectsByLayer);
+    {   // the cell outline (Boundary.hpp): the bbox line of the input, or the box round the shapes
+        long mnx = LONG_MAX, mny = LONG_MAX, mxx = LONG_MIN, mxy = LONG_MIN;
+        for (auto& kv : rectsByLayer) for (auto& r : kv.second) {
+            mnx = min(mnx, r.lx); mny = min(mny, r.ly); mxx = max(mxx, r.lx + (long)r.wx); mxy = max(mxy, r.ly + (long)r.wy);
+        }
+        setCellBoundary(mnx, mny, mxx, mxy);
+    }
 
     DBG(D_PLANES) << "\n=== PLANE " << 0 << " ===\n";
     exportTiles(planeRoots[0], "SAM_Files/plane0.sam");
@@ -131,6 +138,12 @@ int main(int argc, char** argv) {
     }
     for (int layer : routingAttrs) {
         int iter = 0;
+        // the start of the main metal layer is remembered for the order pass (see improveByOrder)
+        static const int ORDER_TRIALS = getenv("SAM_ORDER") ? atoi(getenv("SAM_ORDER")) : 0;
+        const bool orderPassHere = ORDER_TRIALS > 0 && layer == mainMetalAttr && interlayerViasDone;
+        Snapshot layerStart; vector<DiffusionContact> contactsAtStart;
+        if (orderPassHere) { rebuildRectsByLayer(planeRoots, rectsByLayer); layerStart = takeSnapshot(planeRoots, rectsByLayer); contactsAtStart = diffusionContacts; }
+        bool qualityChecked = false;   // the detour pass runs once per layer
         while (true) {
             DBG(D_SUMMARY) << "Layer " << layer << " Iteration: " << iter + 1 << "\n"; 
             
@@ -210,11 +223,30 @@ int main(int argc, char** argv) {
 
                 continue;
             }
+            if (done && !qualityChecked) {   // the layer is connected: now look at routes that took a long detour
+                qualityChecked = true;
+                if (orderPassHere && improveByOrder(layer, layerStart, contactsAtStart, planeRoots, bloatedRoots, rectsByLayer, MAX_ITERS, ORDER_TRIALS) > 0) {
+                    rebuildRectsByLayer(planeRoots, rectsByLayer);
+                    polysByNet.clear(); metalsByNet.clear(); lisByNet.clear();
+                    rebuildLayerByNet(L_POLY, planeRoots, polysByNet, rectsByLayer);
+                    rebuildLayerByNet(L_LI, planeRoots, lisByNet, rectsByLayer);
+                    rebuildLayerByNet(mainMetalAttr, planeRoots, metalsByNet, rectsByLayer);
+                }
+                static const int QUALITY_TRIALS = getenv("SAM_QUALITY") ? atoi(getenv("SAM_QUALITY")) : 12;   // trial re-routes per layer; 0 = off
+                if (QUALITY_TRIALS > 0 && improveDetours(layer, planeRoots, bloatedRoots, rectsByLayer, MAX_ITERS, QUALITY_TRIALS) > 0) {
+                    rebuildRectsByLayer(planeRoots, rectsByLayer);
+                    polysByNet.clear(); metalsByNet.clear(); lisByNet.clear();
+                    rebuildLayerByNet(L_POLY, planeRoots, polysByNet, rectsByLayer);
+                    rebuildLayerByNet(L_LI, planeRoots, lisByNet, rectsByLayer);
+                    rebuildLayerByNet(mainMetalAttr, planeRoots, metalsByNet, rectsByLayer);
+                }
+            }
             if (done) {
                 DBG(D_SUMMARY) << "Layer " << attrToLayerName(layer) << " fully routed\n";
                 break;
             }
         }
+        if (orderPassHere) dropSnapshot(layerStart);     // the remembered start of the layer is no longer needed
     }
    
     // CornerStitch* t =  findTileContaining(planeRoots[0], 25,12);
@@ -225,11 +257,18 @@ int main(int argc, char** argv) {
     // one-line quality summary (category: summary)
     long vPL = 0, vLM = 0, vPLM = 0;
     for (const auto& v : viaRecords) { if (v.stack == VIA_POLY_LI) vPL++; else if (v.stack == VIA_LI_M1) vLM++; else vPLM++; }
+ // wandering: how much longer the routes are than the distance between their ports
+    long detourTotal = 0;
+    for (const RouteRec& r : routeLog) if (r.alive) {
+        if (getenv("SAM_LIST_ROUTES")) cerr << "route: " << netList[r.net] << " plane " << r.plane << " len " << r.len << " ideal " << r.ideal << " (" << r.srcX << "," << r.srcY << ")-(" << r.dstX << "," << r.dstY << ")\n";
+        detourTotal += max(0L, r.len - r.ideal);
+        if (r.len - r.ideal >= 25) DBG(D_SUMMARY) << "wander: net " << netList[r.net] << " (id " << r.net << ") plane " << r.plane << " length " << r.len << " ports " << r.ideal << " apart (" << r.srcX << "," << r.srcY << ")-(" << r.dstX << "," << r.dstY << ")\n";
+    }
     DBG(D_SUMMARY) << "STATS cell=" << filesystem::path(inputFile).stem().string()
         << " len(poly/li/m1)=" << runStats.length[0] << "/" << runStats.length[1] << "/" << runStats.length[2]
         << " bends=" << runStats.bends[0] + runStats.bends[1] + runStats.bends[2]
         << " vias(poly-li/li-m1/stack)=" << vPL << "/" << vLM << "/" << vPLM
-        << " deadFronts=" << runStats.deadFronts << " ripups=" << runStats.ripups << " unrouted=" << runStats.unrouted << "\n";
+        << " deadFronts=" << runStats.deadFronts << " ripups=" << runStats.ripups << " unrouted=" << runStats.unrouted << " detour=" << detourTotal << "\n";
     
     exportTiles(planeRoots[0], "SAM_Files/plane0_routed.sam");
     exportTiles(planeRoots[1], "SAM_Files/plane1_routed.sam");

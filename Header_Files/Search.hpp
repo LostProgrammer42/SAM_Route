@@ -42,10 +42,22 @@ inline bool wireMayEnter(CornerStitch* n, CornerStitch* srcRef) {
     return n->getAttr() == srcRef->getAttr() && n->getNet() == srcRef->getNet();
 }
 
+// How you'd explain it: a port points one way (LEFT, RIGHT, ...) and the wire must first step into the tile that way.
+// But that tile can be a huge empty one running to the edge of the plane, with no neighbour in that direction at all.
+// Then "go that way first" has no move and the port looked boxed in. In that case the wire may leave in any direction.
+inline SearchTask withUsableFirstMove(SearchTask t) {
+    if (t.firstNormal == -1 || !t.startTile) return t;
+    const vector<CornerStitch*> nbrs = t.firstNormal == LEFT ? leftNeighbors(t.startTile) : t.firstNormal == RIGHT ? rightNeighbors(t.startTile)
+                                     : t.firstNormal == UP ? topNeighbors(t.startTile) : bottomNeighbors(t.startTile);
+    for (CornerStitch* n : nbrs) if (n && wireMayEnter(n, t.srcRef)) return t;
+    t.firstNormal = -1;
+    return t;
+}
+
 struct SearchResult;
 inline SearchResult searchOnce(const SearchTask& task, const set<CornerStitch*>& restartedAt, CornerStitch*& restartTile, Point& restartPoint);
 inline SearchResult searchPath(const SearchTask& first) {
-    SearchTask task = first;
+    SearchTask task = withUsableFirstMove(first);
     set<CornerStitch*> restartedAt;
     bool wasRestarted = false;
     vector<CornerStitch*> allVisited;            // tiles looked at in every attempt: together they are the region the port can reach
@@ -70,13 +82,14 @@ inline SearchResult searchOnce(const SearchTask& task, const set<CornerStitch*>&
     struct Info { long g; Point enter; CornerStitch* prevTile; int prevDir; bool done; };
     auto key = [](CornerStitch* t, int d) { return make_pair(t, d); };
     map<pair<CornerStitch*, int>, Info> info;
-    using QItem = tuple<long, long, CornerStitch*, int>;                 // f, g, tile, dir
+    using QItem = tuple<long, long, long, CornerStitch*, int>;           // f, g, order found, tile, dir (equal f and g: the one found first goes first, not the lower memory address)
     priority_queue<QItem, vector<QItem>, greater<QItem>> open;
+    long found = 0;
     auto h = [&](Point p) { return llabs(p.x - task.goalPoint.x) + llabs(p.y - task.goalPoint.y); };
 
     const int NODIR = 4;                                                 // "no move made yet"
     info[key(task.startTile, NODIR)] = {0, task.startPoint, nullptr, NODIR, false};
-    open.push({h(task.startPoint), 0, task.startTile, NODIR});
+    open.push({h(task.startPoint), 0, found++, task.startTile, NODIR});
     unordered_set<CornerStitch*> seen;
 
     auto reached = [&](CornerStitch* t, bool& atPoint) {
@@ -89,7 +102,7 @@ inline SearchResult searchOnce(const SearchTask& task, const set<CornerStitch*>&
     pair<CornerStitch*, int> endKey{nullptr, 0};
     bool endAtPoint = false;
     while (!open.empty()) {
-        auto [f, g, tile, dir] = open.top(); open.pop();
+        auto [f, g, order, tile, dir] = open.top(); open.pop();
         Info& cur = info[key(tile, dir)];
         if (cur.done || g > cur.g) continue;
         cur.done = true;
@@ -116,7 +129,7 @@ inline SearchResult searchOnce(const SearchTask& task, const set<CornerStitch*>&
                 auto it = info.find(k);
                 if (it != info.end() && it->second.g <= ng) continue;
                 info[k] = {ng, enter, tile, dir, false};
-                open.push({ng + h(enter), ng, n, d});
+                open.push({ng + h(enter), ng, found++, n, d});
             }
         }
     }
@@ -194,6 +207,13 @@ inline vector<Point> tidyPolyline(const vector<Point>& in) {
     return p;
 }
 
+// Length of the shortest run that has a bend at both ends (the first and last run, which touch the ports, do not count).
+inline long shortestInnerLeg(const vector<Point>& p) {
+    long best = LONG_MAX;
+    for (size_t i = 2; i + 1 < p.size(); ++i) best = min(best, (long)(llabs(p[i].x - p[i-1].x) + llabs(p[i].y - p[i-1].y)));
+    return best;
+}
+
 // path = the whole route, port to port. The first and the last segment (the straight push-out from each
 // port) are never touched. minLeg = shortest allowed straight run next to a bend (avoids tiny jogs).
 inline vector<Point> straightenPath(vector<Point> path, CornerStitch* bloatedRoot, CornerStitch* srcRef,
@@ -212,7 +232,7 @@ inline vector<Point> straightenPath(vector<Point> path, CornerStitch* bloatedRoo
                 if (a.x == b.x || a.y == b.y) options.push_back({a, b});
                 else {
                     Point c1{b.x, a.y}, c2{a.x, b.y};                  // horizontal first, or vertical first
-                    if (llabs(b.x - a.x) >= minLeg && llabs(b.y - a.y) >= minLeg) { options.push_back({a, c1, b}); options.push_back({a, c2, b}); }
+                    options.push_back({a, c1, b}); options.push_back({a, c2, b});     // short legs are judged on the finished path below
                 }
                 vector<Point> before(path.begin() + i - 1, path.begin() + j + 2);      // include the neighbours for bend counting
                 for (auto& opt : options) {
@@ -224,6 +244,9 @@ inline vector<Point> straightenPath(vector<Point> path, CornerStitch* bloatedRoo
                     cand.insert(cand.end(), path.begin() + j + 1, path.end());
                     cand = tidyPolyline(cand);
                     if (cand.size() < 2 || !(cand.front() == path.front()) || !(cand.back() == path.back())) continue;
+                    // No new jog shorter than minLeg. Judged on the finished path: a staircase's tiny step (a jog of 1 or 2)
+                    // disappears when the arms are joined, so the short piece of the L may be short as long as it merges away.
+                    if (shortestInnerLeg(cand) < min(minLeg, shortestInnerLeg(path))) continue;
                     if (score(cand) < score(path)) { path = cand; improved = true; break; }
                 }
             }
@@ -268,6 +291,58 @@ inline void landWholeWidth(vector<Point>& path, bool atEnd, CornerStitch* realRo
     if (!lineIsFree(bloatedRoot, srcRef, p2, e2) || !lineIsFree(bloatedRoot, srcRef, p, p2)) return;
     path[ie] = e2; path[ip] = p2;
     path = tidyPolyline(path);
+}
+
+// Sliding a bent arm onto a pad. A wire often ends like this: it runs along, turns, and after a short jog goes
+// into the pad sideways:
+//      r ---------- q                 r ---------- q'
+//                   |                              |
+//                 p-+-- e (pad)         ==>      e'(on the pad)
+// The arm q-p can slide sideways onto the pad (so it comes down on the pad instead of running past it and jogging in).
+// The two bends of the jog p/e turn into the one bend at q'. The arm lands with its whole width on the pad.
+// Only done when the pad is wide enough, the new runs are free, and length + 4 per bend gets smaller.
+// How you'd explain it: "come down on the pad, don't run past it and step in."
+inline void slideArmOntoPad(vector<Point>& path, bool atEnd, CornerStitch* realRoot, CornerStitch* bloatedRoot,
+                            CornerStitch* srcRef, long W) {
+    int n = (int)path.size();
+    if (n < 4) return;
+    if (atEnd) reverse(path.begin(), path.end());                       // work on the start of the path, turn back at the end
+    auto undo = [&]() { if (atEnd) reverse(path.begin(), path.end()); };
+    Point e = path[0], p = path[1], q = path[2], r = path[3];
+    bool jogH = (e.y == p.y && e.x != p.x), armV = (p.x == q.x && p.y != q.y), runH = (q.y == r.y && q.x != r.x);
+    bool jogV = (e.x == p.x && e.y != p.y), armH = (p.y == q.y && p.x != q.x), runV = (q.x == r.x && q.y != r.y);
+    bool horizontalJog = jogH && armV && runH, verticalJog = jogV && armH && runV;
+    if (!horizontalJog && !verticalJog) { undo(); return; }
+    long jog = horizontalJog ? llabs(e.x - p.x) : llabs(e.y - p.y);
+    if (jog > W + 2) { undo(); return; }                                 // a real run, not a small step
+    CornerStitch* metal = nullptr;                                       // the end point may sit exactly on the pad's edge: look all round it
+    for (double dx : {0.1, -0.1}) for (double dy : {0.1, -0.1}) {
+        CornerStitch* t = findTileContaining(realRoot, e.x + dx, e.y + dy);
+        if (t && !t->isSpace() && t->getNet() == srcRef->getNet() && t->getAttr() == srcRef->getAttr()) { metal = t; break; }
+        if (metal) break;
+    }
+    if (!metal) { undo(); return; }
+    long lo = W / 2, hi = W - lo;
+    // where may the arm sit so its whole width is on the pad? (across the jog direction)
+    long from = horizontalJog ? metal->getllx() + lo : metal->getlly() + lo;
+    long to   = horizontalJog ? metal->geturx() - hi : metal->getury() - hi;
+    if (from > to) { undo(); return; }
+    long now = horizontalJog ? p.x : p.y;
+    long X = max(from, min(to, horizontalJog ? e.x : e.y));              // nearest legal place to where the pad was entered
+    if (X == now) { undo(); return; }
+    Point q2 = horizontalJog ? Point{X, q.y} : Point{q.x, X};
+    Point e2 = horizontalJog ? Point{X, e.y} : Point{e.x, X};
+    // the run r-q must still go the same way, and the wire must not get longer
+    long runDirOld = horizontalJog ? (q.x > r.x) - (q.x < r.x) : (q.y > r.y) - (q.y < r.y);
+    long runDirNew = horizontalJog ? (q2.x > r.x) - (q2.x < r.x) : (q2.y > r.y) - (q2.y < r.y);
+    vector<Point> cand = {e2, q2, r};
+    cand.insert(cand.end(), path.begin() + 4, path.end());
+    vector<Point> old(path);
+    cand = tidyPolyline(cand);
+    if (runDirNew != runDirOld || polyLength(cand) + 4 * polyBends(cand) >= polyLength(old) + 4 * polyBends(old) ||
+        !lineIsFree(bloatedRoot, srcRef, r, q2) || !lineIsFree(bloatedRoot, srcRef, q2, e2)) { undo(); return; }
+    path = cand;
+    undo();
 }
 
 // Sliding a port along its pad. A wire may leave a pad anywhere along the pad's edge, but the search starts it from
@@ -430,7 +505,8 @@ inline void chainPieces(const vector<FNode>& chain, bool horizDefault, vector<ve
 // targetMode 0: each front aims at the other front's CURRENT point (a moving target).
 //            1: each front aims at the other port's FIXED push-out tip.
 // commit: how many moves of the best sequence are taken before looking again (1 = only the first).
-inline SearchResult searchLookahead(const SearchTask& task, int depth, int targetMode = 0, int commit = 1) {
+inline SearchResult searchLookahead(const SearchTask& taskIn, int depth, int targetMode = 0, int commit = 1) {
+    const SearchTask task = withUsableFirstMove(taskIn);
     SearchResult res;
     Front S, D;
     S.start(task.startTile, task.startPoint, task.srcOrigin, task.firstNormal);
@@ -521,8 +597,9 @@ inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerS
     using Key = tuple<CornerStitch*, long, long, int>;
     struct Info { long g; Key prev; bool hasPrev; bool hasCorner; Point corner; bool done; };
     map<Key, Info> info;
-    using QItem = tuple<long, long, Key>;
+    using QItem = tuple<long, long, long, Key>;                          // f, g, order found, key (ties: first found, not lowest address)
     priority_queue<QItem, vector<QItem>, greater<QItem>> open;
+    long found = 0;
     auto h = [&](Point p) { return llabs(p.x - task.goalPoint.x) + llabs(p.y - task.goalPoint.y); };
     int goalOrient = (task.goalNormal == LEFT || task.goalNormal == RIGHT) ? O_H : O_V;
     int startOrient = task.firstNormal == -1 ? O_NONE : ((task.firstNormal == LEFT || task.firstNormal == RIGHT) ? O_H : O_V);
@@ -530,7 +607,7 @@ inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerS
 
     Key startKey{task.startTile, task.startPoint.x, task.startPoint.y, startOrient};
     info[startKey] = {0, startKey, false, false, {0, 0}, false};
-    open.push({h(task.startPoint), 0, startKey});
+    open.push({h(task.startPoint), 0, found++, startKey});
     unordered_set<CornerStitch*> seen;
     long expansions = 0;
 
@@ -539,7 +616,7 @@ inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerS
     long endG = LONG_MAX; Key endFrom = startKey; Legs endLegs; bool endAtPoint = false;
 
     while (!open.empty()) {
-        auto [f, g, key] = open.top(); open.pop();
+        auto [f, g, order, key] = open.top(); open.pop();
         if (f >= endG) break;                                    // nothing left can beat the best end found
         Info& cur = info[key];
         if (cur.done || g > cur.g) continue;
@@ -601,7 +678,7 @@ inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerS
                     auto it = info.find(nk);
                     if (it != info.end() && it->second.g <= ng) continue;
                     info[nk] = {ng, key, true, l.hasCorner, l.corner, false};
-                    open.push({ng + h(q), ng, nk});
+                    open.push({ng + h(q), ng, found++, nk});
                 }
             }
         }
@@ -636,7 +713,7 @@ inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerS
 }
 
 inline SearchResult searchIntervalPath(const SearchTask& first) {
-    SearchTask task = first;
+    SearchTask task = withUsableFirstMove(first);
     set<CornerStitch*> restartedAt;
     bool wasRestarted = false;
     int restartOrient = -2;

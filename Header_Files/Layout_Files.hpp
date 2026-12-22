@@ -116,8 +116,6 @@ bool parseRectLine(
 
 // The `bbox x0 y0 x1 y1` line of the input cell, if it has one. The routed file gets the same box
 // (ACT needs the cell outline to stay the same); without one it gets the box around all shapes.
-inline bool inputHasBBox = false;
-inline long inputBBox[4] = {0, 0, 0, 0};
 
 // Reads a .rect file. Each `rect` line is inserted into its plane in BOTH the real planes
 // (planeRoots) and the bloated planes (bloatedRoots), and logged in rectsByLayer.

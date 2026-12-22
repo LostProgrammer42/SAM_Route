@@ -80,6 +80,8 @@ If a layer still has unconnected nets after its iterations, the router finds the
 routes the stuck net first, and lets the removed net route again. Every wire the router commits is logged so it can be taken out cleanly. `SAM_RIPUP=n` sets the total number of attempts (default 12, `0` = off).
 See `Header_Files/RipUp.hpp`.
 
+A second, optional pass (`SAM_QUALITY=n`) uses the same machinery for quality: a route much longer than the distance between its ports is retried first, with the net in its way taken out and routed again, and the result is kept only if the layer score (length, bends, vias) improves. See `Changes/Batch_24.md`.
+
 ### 4. Wires are tidied and checked
 
 After a route is found it is straightened, a **head cut** restarts it from a nearer port of the start shape when the wire would otherwise leave sideways and come back
@@ -207,6 +209,16 @@ Outputs: `Output_Rects/<cell>.rect` (routed layout, contacts included), `SAM_Fil
 | `SAM_INTERVAL=1` | interval search |
 | `SAM_RIPUP=n` | rip-up attempts per run (default 12, `0` = off) |
 | `SAM_BEND=n` | price of a bend in the search (default 4) |
+| `SAM_QUALITY=n` | after routing, try up to `n` re-routes of nets that took a long detour (on by default with 12 trials, `0` turns it off; calibrated with `SAM_QUALITY_WORTH=8`, about 1.7 % shorter with look-ahead) |
+| `SAM_QUALITY_WORTH=d` | smallest detour (route length minus distance between its ports) worth a try, default 8 |
+| `SAM_ORDER=n` | order pass: after the main metal layer is routed, redo the layer up to `n` times with a long-detour net (also one that hopped layers) routed first; kept only if length + bends + vias improve (off by default; `6` gave about 0.6 % shorter at depth 3, A* 0.7 %, for about 40 % more run time) |
+| `SAM_ORDER_WORTH=d` | smallest detour worth an order trial, default 16 |
+| `SAM_LIST_ROUTES=1` | print every route in order: net name, plane, length, distance between its ports |
+| `SAM_HOP_ALWAYS=1` | keep every layer hop that works, even when its wire is no shorter than the direct route (the pre-Batch-26 behaviour) |
+| `SAM_NO_ARM=1` | do not slide a bent arm onto the pad it ends at (turns 3-bend endings into 2 bends; Batch 26) |
+| `SAM_QUALITY_VIA=v` | price of a via in the quality score, default 20 |
+| `SAM_BOUNDARY=1` | experiment: treat the cell outline (`bbox`) as a wall for the router (off by default, it made routing worse, see Changes/Batch_25.md); `SAM_BOUNDARY_INSET`, `SAM_BOUNDARY_GROW` tune it |
+| `SAM_OLD_VIA_LINK=1` | go back to the pre-Batch-25 via bridge target (for comparison only) |
 | `SAM_HOP_ADD=n` | how much longer a li route may be before met1 is used as an escape |
 | `SAM_NO_CLEANUP=1` | skip the cleanup pass |
 | `SAM_NO_GATE_STUBS=1` | do not use gate stubs as ports |

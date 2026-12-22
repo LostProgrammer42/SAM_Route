@@ -23,3 +23,6 @@
 - Batch 21: li first (met1 only as escape layer), met1 wire -77 %, SAM_MET1_FIRST=1 for the old way - see Changes/Batch_21.md
 - Batch 22: contact cuts on diffusion and poly written, poly contacts planned before routing, cleanup only where magic needs it - see Changes/Batch_22.md
 - Batch 23: look-ahead fallback, spacing check on every wire, head cut, exact removal of test pads (SAM_KEEP_TEST_PADS=1 for the old way) - see Changes/Batch_23.md
+- Batch 24: quality rip-up back (SAM_QUALITY, off by default, worth 8 best), search ties no longer depend on memory addresses, run statistics exact after rip-up - see Changes/Batch_24.md
+- Batch 25: quality rip-up now on by default (12 trials, worth 8), via-bridge bug fixed (met1 hops that silently failed), `detour=` in the STATS line, cell-outline wall tried (opt-in only) - see Changes/Batch_25.md
+- Batch 26: order pass (opt-in), staircases joined, a hop must beat the direct route, arm slid onto the pad (fewer bends), Scripts/Gen_Cells.sh - see Changes/Batch_26.md
