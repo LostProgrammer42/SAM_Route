@@ -219,6 +219,17 @@ Outputs: `Output_Rects/<cell>.rect` (routed layout, contacts included), `SAM_Fil
 | `SAM_QUALITY_VIA=v` | price of a via in the quality score, default 20 |
 | `SAM_BOUNDARY=1` | experiment: treat the cell outline (`bbox`) as a wall for the router (off by default, it made routing worse, see Changes/Batch_25.md); `SAM_BOUNDARY_INSET`, `SAM_BOUNDARY_GROW` tune it |
 | `SAM_OLD_VIA_LINK=1` | go back to the pre-Batch-25 via bridge target (for comparison only) |
+| `SAM_VIA_RIPUP=n` | last-resort rip-up that may also take a neighbour's poly via out (n attempts per run, default 6, 0 = off) |
+| `SAM_OLD_WIRE_REMOVAL=1` | rip-up removes everything of the net inside a wire's box, including the pin parts under it (the old behaviour, for comparison only) |
+| `SAM_NO_POWER=1` | skip the supply step and the pin step (no mcon + 8 x 8 met1 pad on Vdd / GND, no contact + li pin for gate-only `inrect`/`outrect` nets) |
+| `SAM_NO_TRIM_END=1` | keep the 1-unit overhang where a wire ends beside a stub (normally pulled back to the stub's edge) |
+| `SAM_NO_REPAIR=1` | do not try the rip-up repair for a supply pad / pin that found no room (clear li + met1 wires, place the pad first, route again) |
+| `SAM_NO_JOG=1` | keep the 1-step jog a poly wire makes inside its own stub when it starts |
+| `SAM_NO_TOWARDS=1` | the wire starts at the middle of a wide stub even if it then turns back along the stub |
+| `SAM_NO_FLATTEN=1` | keeps the climb to the middle of a tall tile (out, across, back) instead of the plain L |
+| `SAM_NO_RETRY=1` / `SAM_ONE_TRY=1` / `SAM_EARLY_PINS=1` | a cell whose pin needed a long poly bridge is routed a second time with the pins planned before the routing and the better kept; these switch that off (no retry / one try) or force the early pins |
+| `SAM_PAD=n` | size of the supply met1 pad (default 8) |
+| `SAM_NO_SHIFT=1` | do not move the finished cell into the first quadrant when something sticks out to the left or below |
 | `SAM_HOP_ADD=n` | how much longer a li route may be before met1 is used as an escape |
 | `SAM_NO_CLEANUP=1` | skip the cleanup pass |
 | `SAM_NO_GATE_STUBS=1` | do not use gate stubs as ports |

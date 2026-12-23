@@ -14,6 +14,8 @@ struct WireRec {
     long lx, ly, wx, wy;
     unsigned int net, attr;
     bool alive = true;
+    bool exact = false;                    // parts is known: removal takes out only what the wire added (SAM_OLD_WIRE_REMOVAL=1: everything of the net inside its box)
+    vector<array<long,4>> parts;           // x, y, w, h: the parts of the wire's box that were empty before it was drawn
 };
 
 inline vector<WireRec> wireLog;                      // every wire rectangle the router has committed
@@ -36,12 +38,23 @@ inline void logRoute(int plane, unsigned int net, long len, long bends, long ide
     routeLog.push_back({plane, net, len, bends, ideal, sx, sy, dx, dy, true});
 }
 
-inline void logWire(int plane, long lx, long ly, unsigned long wx, unsigned long wy, unsigned int net, unsigned int attr) {
-    wireLog.push_back({plane, lx, ly, (long)wx, (long)wy, net, attr, true});
+inline void logWire(int plane, long lx, long ly, unsigned long wx, unsigned long wy, unsigned int net, unsigned int attr,
+                    const vector<array<long,4>>* addedParts = nullptr) {
+    WireRec w{plane, lx, ly, (long)wx, (long)wy, net, attr, true};
+    if (addedParts) { w.exact = true; w.parts = *addedParts; }
+    wireLog.push_back(w);
 }
 
 // Remove the metal of one logged wire. Only tiles of the same net and layer inside the rectangle are cleared.
+// How you'd explain it: a wire is drawn a little into the metal at each end (the pin it joins). Taking the wire out must not
+// take that bit of pin with it, so the wire remembers the parts it really added and only those are removed.
 inline void removeWire(CornerStitch*& root, const WireRec& w) {
+    static const bool oldRemoval = getenv("SAM_OLD_WIRE_REMOVAL") != nullptr;
+    if (w.exact && !oldRemoval) {
+        for (auto& q : w.parts) deleteRectExactly(root, q[0], q[1], q[2], q[3]);
+        coalesce(root, 20);
+        return;
+    }
     splitHorizontalEdge(root, w.ly, w.lx + 0.1, w.lx + w.wx - 0.1);
     splitHorizontalEdge(root, w.ly + w.wy, w.lx + 0.1, w.lx + w.wx - 0.1);
     splitVerticalEdge(root, w.lx, w.ly + 0.1, w.ly + w.wy - 0.1);

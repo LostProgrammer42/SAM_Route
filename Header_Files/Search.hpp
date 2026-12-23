@@ -255,6 +255,34 @@ inline vector<Point> straightenPath(vector<Point> path, CornerStitch* bloatedRoo
     return path;
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Flatten the push-out. The search moves between tile edge midpoints, so inside a tall empty tile the first
+// step out of a port runs up to the middle of that tile, goes across, and comes back down: a U. The straightening
+// pass above never touches the first and last runs, so it cannot fix that. Here, if the path is out-across-down
+// (4 corners) we try the plain L instead: across at the port's own level, then down.
+// How you'd explain it: "don't climb to the middle of the tile if you can go straight across at the stub's height."
+
+// atEnd = false looks at the start of the path, true at its end.
+inline void flattenPushOut(vector<Point>& path, bool atEnd, CornerStitch* bloatedRoot, CornerStitch* srcRef) {
+    if (atEnd) reverse(path.begin(), path.end());
+    path = tidyPolyline(path);
+    if (path.size() >= 4) {
+        Point p0 = path[0], p1 = path[1], p2 = path[2], p3 = path[3];
+        bool firstVertical = p0.x == p1.x && p1.y == p2.y && p2.x == p3.x;       // out, across, then the same direction as out
+        bool firstHorizontal = p0.y == p1.y && p1.x == p2.x && p2.y == p3.y;
+        Point corner = firstVertical ? Point{p2.x, p0.y} : Point{p0.x, p2.y};
+        if (firstVertical || firstHorizontal) {
+            vector<Point> cand{p0, corner};
+            cand.insert(cand.end(), path.begin() + 3, path.end());
+            cand = tidyPolyline(cand);
+            bool free = lineIsFree(bloatedRoot, srcRef, p0, corner) && lineIsFree(bloatedRoot, srcRef, corner, p3);
+            if (free && polyLength(cand) < polyLength(path)) path = cand;
+        }
+    }
+    if (atEnd) reverse(path.begin(), path.end());
+}
+
 // ---------------------------------------------------------------------------------------------
 // Landing on metal. Where a path starts or ends on metal of its own net (a port, a stub, an earlier wire),
 // the search only knows the nearest point of that tile, which can be its very corner. A wire centred on the
@@ -291,6 +319,78 @@ inline void landWholeWidth(vector<Point>& path, bool atEnd, CornerStitch* realRo
     if (!lineIsFree(bloatedRoot, srcRef, p2, e2) || !lineIsFree(bloatedRoot, srcRef, p, p2)) return;
     path[ie] = e2; path[ip] = p2;
     path = tidyPolyline(path);
+}
+
+// A wire that runs along beside its own metal and stops at the metal's corner can hang one unit past it, leaving a thin
+// "ear" (INVX8: the wire joins the gap between two gate stubs but starts 1 left of them; ginvx5: the wire runs under two stubs and
+// starts 1 left of the first). If same-net metal beside the last run (on one side or both) begins/ends inside the wire's end, pull the end back so the wire stops exactly at the metal's edge.
+// Shortening a wire never needs a space check.
+// How you'd explain it: "stop the wire where the stub stops, do not poke out past it."
+inline void trimOverhangAtEnd(vector<Point>& path, bool atEnd, CornerStitch* realRoot, CornerStitch* srcRef, long W) {
+    int n = (int)path.size();
+    if (n < 2) return;
+    int ie = atEnd ? n - 1 : 0, ip = atEnd ? n - 2 : 1;
+    Point e = path[ie], p = path[ip];
+    const bool horizontal = (e.y == p.y && e.x != p.x), vertical = (e.x == p.x && e.y != p.y);
+    if (horizontal == vertical) return;
+    const long lo = W / 2, hi = W - lo;
+    const long dir = horizontal ? (e.x > p.x ? 1 : -1) : (e.y > p.y ? 1 : -1);          // which way the run points at its end
+    long limit = dir > 0 ? LONG_MAX : LONG_MIN;                                         // how far the wire may reach (the metal beside it)
+    bool found = false;
+    for (double side : {-(lo + 0.1), hi + 0.1}) {                                       // the metal on each side of the run
+        CornerStitch* t = findTileContaining(realRoot, e.x + (horizontal ? 0.0 : side), e.y + (horizontal ? side : 0));
+        if (!t || t->isSpace() || t->getNet() != srcRef->getNet() || t->getAttr() != srcRef->getAttr()) continue;  // no own metal on this side
+        const long edge = horizontal ? (dir > 0 ? t->geturx() : t->getllx()) : (dir > 0 ? t->getury() : t->getlly());
+        limit = dir > 0 ? min(limit, edge) : max(limit, edge);
+        found = true;
+    }
+    if (!found) return;
+    const long reach = horizontal ? e.x + (dir > 0 ? hi : -lo) : e.y + (dir > 0 ? hi : -lo);   // the wire's outer edge now
+    if ((dir > 0 && reach <= limit) || (dir < 0 && reach >= limit)) return;                    // no overhang
+    long newEnd = dir > 0 ? limit - hi : limit + lo;
+    const long pv = horizontal ? p.x : p.y;
+    if ((dir > 0 && newEnd < pv) || (dir < 0 && newEnd > pv)) return;                          // would shorten the run to nothing
+    if (horizontal) path[ie].x = newEnd; else path[ie].y = newEnd;
+}
+
+// A wire often starts with a one-step jog inside its own stub: it starts on the stub's middle, steps sideways, then runs
+// off along the stub's axis. When the sideways step leaves the wire hanging half off the stub, the part that hangs off
+// is a thin ear (poly over the diffusion edge beside a gate, var__one__bit_3f_4__mx pin wt). Fix: drop the jog and start the
+// wire where it just leaves the stub, so it only touches the stub's end.
+// How you'd explain it: "do not step sideways inside the stub, start where the stub ends."
+inline void cutJogOffStub(vector<Point>& path, bool atEnd, CornerStitch* realRoot, CornerStitch* srcRef, long W) {
+    int n = (int)path.size();
+    if (n < 3 || srcRef->getAttr() != L_POLY) return;                                 // poly only: on li/met1 the thin overlap breaks the width rule
+    if (atEnd) reverse(path.begin(), path.end());
+    auto undo = [&]() { if (atEnd) reverse(path.begin(), path.end()); };
+    Point e = path[0], p = path[1], q = path[2];
+    const bool jogH = (e.y == p.y && e.x != p.x && p.x == q.x && p.y != q.y);          // step sideways, then along y
+    const bool jogV = (e.x == p.x && e.y != p.y && p.y == q.y && p.x != q.x);          // step along y, then sideways
+    if ((!jogH && !jogV) || (jogH ? llabs(e.x - p.x) : llabs(e.y - p.y)) > W) { undo(); return; }
+    CornerStitch* t = nullptr;                                                        // the stub the wire starts on
+    for (double dx : {0.1, -0.1}) for (double dy : {0.1, -0.1}) {
+        CornerStitch* c = findTileContaining(realRoot, e.x + dx, e.y + dy);
+        if (c && !c->isSpace() && c->getNet() == srcRef->getNet() && c->getAttr() == srcRef->getAttr()) { t = c; break; }
+        if (t) break;
+    }
+    if (!t) { undo(); return; }
+    const long lo = W / 2, hi = W - lo;
+    // across = the direction of the jog, along = the direction the wire then runs
+    const long across = jogH ? p.x : p.y, along = jogH ? p.y : p.x;
+    const long a0 = jogH ? t->getllx() : t->getlly(), a1 = jogH ? t->geturx() : t->getury();      // stub extent across
+    const long l0 = jogH ? t->getlly() : t->getllx(), l1 = jogH ? t->getury() : t->geturx();      // stub extent along
+    const long qAlong = jogH ? q.y : q.x;
+    if (across - lo >= a0 && across + hi <= a1) { undo(); return; }                  // the wire sits wholly on the stub: nothing hangs off
+    if (min(a1, across + hi) - max(a0, across - lo) < 1) { undo(); return; }         // it would not touch the stub at all
+    if (along <= l0 || along >= l1) { undo(); return; }                                // the jog is not inside the stub
+    const long dir = qAlong > along ? 1 : -1;
+    const long newAlong = dir > 0 ? l1 + lo : l0 - hi;                                 // the wire's near edge meets the stub's end
+    if ((dir > 0 && newAlong >= qAlong) || (dir < 0 && newAlong <= qAlong)) { undo(); return; }
+    Point np = p;
+    if (jogH) np.y = newAlong; else np.x = newAlong;
+    path.erase(path.begin());
+    path[0] = np;
+    undo();
 }
 
 // Sliding a bent arm onto a pad. A wire often ends like this: it runs along, turns, and after a short jog goes
@@ -383,6 +483,49 @@ inline void slidePortToStraighten(vector<Point>& path, bool atEnd, CornerStitch*
     if (!lineIsFree(bloatedRoot, srcRef, e2, q)) return;
     path[ie] = e2;
     path.erase(path.begin() + ip);                                                // p is gone: e2 -> q -> r is now one straight run
+    path = tidyPolyline(path);
+}
+
+// A wire leaves a wide stub from its middle (the fixed port), goes out, then turns back along the stub's own edge:
+//      +--------stub--------+            +--------stub--------+
+//      |  port              |   ==>      |                port|
+//      +----+---------------+            +--------------------+---- ...
+//           |   (pocket)                                      |
+//           +------------------- ...                          +--- ...
+// The pocket between the stub, the leg and the run gets filled by the cleanup, and the result is a fat block of poly.
+// Here the port slides along the edge towards where the run is heading, as far as the stub reaches (the free check is
+// the same as for the Z case above). Needs three points: the end, the corner and the run.
+// How you'd explain it: "leave the stub from the end that faces the run, so the wire does not double back over the stub."
+inline void slidePortTowardsRun(vector<Point>& path, bool atEnd, CornerStitch* realRoot, CornerStitch* bloatedRoot,
+                                CornerStitch* srcRef, long W) {
+    int n = (int)path.size();
+    if (n < 3) return;
+    int ie = atEnd ? n - 1 : 0, ip = atEnd ? n - 2 : 1, iq = atEnd ? n - 3 : 2;
+    Point e = path[ie], p = path[ip], q = path[iq];
+    const bool endHorizontal = (e.y == p.y && e.x != p.x), endVertical = (e.x == p.x && e.y != p.y);
+    if (endHorizontal == endVertical) return;
+    const bool turns = endHorizontal ? (p.x == q.x && p.y != q.y) : (p.y == q.y && p.x != q.x);
+    if (!turns) return;
+    double dx = (double)((e.x > p.x) - (e.x < p.x)) * 0.1, dy = (double)((e.y > p.y) - (e.y < p.y)) * 0.1;
+    CornerStitch* metal = nullptr;
+    for (double side : {0.1, -0.1}) {
+        CornerStitch* t = findTileContaining(realRoot, e.x + dx + (endHorizontal ? 0 : side), e.y + dy + (endHorizontal ? side : 0));
+        if (t && !t->isSpace() && t->getNet() == srcRef->getNet() && t->getAttr() == srcRef->getAttr()) { metal = t; break; }
+    }
+    if (!metal) return;
+    const long lo = W / 2, hi = W - lo;
+    // across the leg: the run q->(beyond) heads along the edge; its direction is given by where the path goes next (q's neighbour), else by q itself
+    const long here = endHorizontal ? e.y : e.x;                                    // the port's position along the edge now
+    const long wanted = endHorizontal ? q.y : q.x;                                  // where the run is (along the same axis)
+    const long from = endHorizontal ? metal->getlly() + lo : metal->getllx() + lo;
+    const long to   = endHorizontal ? metal->getury() - hi : metal->geturx() - hi;
+    long target = max(from, min(to, wanted));
+    if (target == here) return;
+    if ((target > here) != (wanted > here)) return;                                 // only ever towards the run
+    Point e2 = e, p2 = p;
+    if (endHorizontal) { e2.y = target; p2.y = target; } else { e2.x = target; p2.x = target; }
+    if (!lineIsFree(bloatedRoot, srcRef, e2, p2) || !lineIsFree(bloatedRoot, srcRef, p2, q)) return;
+    path[ie] = e2; path[ip] = p2;
     path = tidyPolyline(path);
 }
 

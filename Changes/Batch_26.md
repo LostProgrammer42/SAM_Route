@@ -51,4 +51,4 @@ A wire that ran past a pad and then stepped in with a short jog (across, down, 1
 
 ## New script: Scripts/Gen_Cells.sh
 
-`./Scripts/Gen_Cells.sh design.act top_process [-p] [-r]` makes the unrouted `.rect` of the cells a design needs that are not in the routed library yet (chp2prs -> cell map merged with `$ACT_CELLS/cells.act` -> layout; the new ones come out of `$ACT_CELLS/todo` into `Cells_New/`), and with `-r` routes them into `Routed_New/`.
+`./Scripts/Gen_Cells.sh design.act top_process [-p] [-r]` makes the unrouted `.rect` of the cells a design needs that are not in the routed library yet (runs in the folder you start it from, the design is not copied, so `import` of other files works as for you; chp2prs -> cell map merged with `$ACT_CELLS/cells.act` -> layout; the new ones come out of `$ACT_CELLS/todo` into `Cells_New/`), and with `-r` routes them into `Routed_New/`.

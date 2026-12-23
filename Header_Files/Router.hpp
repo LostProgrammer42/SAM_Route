@@ -306,6 +306,13 @@ inline bool hopIfItPaysOff(const RoutePair& rpair, int iter, int anchorPlane, Co
     return false;
 }
 
+// The empty parts of a rectangle as x, y, w, h boxes (what a wire drawn there really adds).
+inline vector<array<long,4>> emptyPartsAsBoxes(CornerStitch* root, long x, long y, long w, long h) {
+    vector<array<long,4>> out;
+    for (const PadRect& q : emptyPartsOf(root, PadRect{x, y, w, h})) out.push_back({q.x, q.y, q.w, q.h});
+    return out;
+}
+
 bool attemptRoutePair(
     const RoutePair &rpair,
     int routePlane,
@@ -435,8 +442,9 @@ bool attemptRoutePair(
             }
         }
         if (failedRoutes.size() == srcPorts.size() * dstPorts.size() || bestCost == LONG_MAX) {
-            if (!attemptedMetalSwitch && routePlane == mainMetalPlane()) {
-                // the main metal is trapped: hop to the other metal. If that connects the pair we are done.
+            if (!attemptedMetalSwitch && (routePlane == mainMetalPlane() || routePlane == 0)) {
+                // the layer is trapped (no route at all): hop to the layer above (poly -> li, or the main metal -> the other metal).
+                // If that connects the pair we are done.
                 if (attemptSwitchRouting(rpair, iter, routePlane, planeRoots, bloatedRoots, rectsByLayer)) return true;
                 attemptedMetalSwitch = true;   // do not repeat it in the bloat_src=false retry below
                 noRoute = true;
@@ -798,6 +806,14 @@ bool attemptRoutePair(
                 if (!noSlide) {
                     slidePortToStraighten(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     slidePortToStraighten(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    if (!getenv("SAM_NO_TOWARDS")) {
+                        slidePortTowardsRun(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                        slidePortTowardsRun(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    }
+                }
+                if (!getenv("SAM_NO_FLATTEN")) {
+                    flattenPushOut(whole, false, bloatedRoots[routePlane], src);
+                    flattenPushOut(whole, true,  bloatedRoots[routePlane], src);
                 }
                 static const bool noArm = getenv("SAM_NO_ARM") != nullptr;
                 if (!noArm) {
@@ -807,6 +823,14 @@ bool attemptRoutePair(
                 if (!noLand) {
                     landWholeWidth(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     landWholeWidth(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    pathPiecesG = {whole};
+                }
+                static const bool noTrim = getenv("SAM_NO_TRIM_END") != nullptr;
+                if (!noTrim) {
+                    if (!getenv("SAM_NO_JOG")) cutJogOffStub(whole, false, planeRoots[routePlane], src, Wl);
+                    if (!getenv("SAM_NO_JOG")) cutJogOffStub(whole, true,  planeRoots[routePlane], src, Wl);
+                    trimOverhangAtEnd(whole, false, planeRoots[routePlane], src, Wl);
+                    trimOverhangAtEnd(whole, true,  planeRoots[routePlane], src, Wl);
                     pathPiecesG = {whole};
                 }
             }
@@ -826,24 +850,27 @@ bool attemptRoutePair(
             }
 
             const size_t logStart = wireLog.size();   // wires drawn for this path start here, so a failed path can be taken back
+            const unsigned int srcAttr = src->getAttr(), srcNet = src->getNet();   // read them now: drawing a wire can merge tiles and free src
             for (auto &pathPiece : pathPiecesG) {
                 for (auto &point : pathPiece) {
                     if (point.x == current.x && point.y == current.y) continue;
-                    const float W = routeWidth(src->getAttr());
+                    const float W = routeWidth(srcAttr);
                     long halfW = (long)(W / 2.0f);  // floor: for W=3, halfW=1
                     bool ok = false;
                     if (point.x == current.x) {
                         long y = point.y > current.y ? current.y : point.y;
                         long h = llabs(point.y - current.y) + W;
-                        ok = insertTileRect(planeRoots[routePlane], point.x - halfW, y - halfW, W, h, src->getAttr(), src->getNet(), 1);
-                        if (ok) logWire(routePlane, point.x - halfW, y - halfW, W, h, src->getNet(), src->getAttr());
-                        if (!ok) DBG(D_SEARCH) << "Insertion failed" << " attr: " << src->getAttr() <<  endl;
+                        const vector<array<long,4>> parts = emptyPartsAsBoxes(planeRoots[routePlane], point.x - halfW, y - halfW, W, h);
+                        ok = insertTileRect(planeRoots[routePlane], point.x - halfW, y - halfW, W, h, srcAttr, srcNet, 1);
+                        if (ok) logWire(routePlane, point.x - halfW, y - halfW, W, h, srcNet, srcAttr, &parts);
+                        if (!ok) DBG(D_SEARCH) << "Insertion failed" << " attr: " << srcAttr <<  endl;
                     } else {
                         long x = point.x > current.x ? current.x : point.x;
                         long w = llabs(point.x - current.x) + 2;
-                        ok = insertTileRect(planeRoots[routePlane], x - halfW, point.y - halfW, w, W, src->getAttr(), src->getNet(), 1);
-                        if (ok) logWire(routePlane, x - halfW, point.y - halfW, w, W, src->getNet(), src->getAttr());
-                        if (!ok) DBG(D_SEARCH) << "Insertion failed" << " attr: " << src->getAttr() <<  endl;
+                        const vector<array<long,4>> parts = emptyPartsAsBoxes(planeRoots[routePlane], x - halfW, point.y - halfW, w, W);
+                        ok = insertTileRect(planeRoots[routePlane], x - halfW, point.y - halfW, w, W, srcAttr, srcNet, 1);
+                        if (ok) logWire(routePlane, x - halfW, point.y - halfW, w, W, srcNet, srcAttr, &parts);
+                        if (!ok) DBG(D_SEARCH) << "Insertion failed" << " attr: " << srcAttr <<  endl;
 
                     }
                     if (!ok) {   // a piece could not be drawn: take back the pieces already drawn, they would only be a dead-end stub
@@ -1046,6 +1073,118 @@ inline bool ripUpAndReroute(int layer, CornerStitch* planeRoots[3], CornerStitch
     return false;
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Last-resort rip-up: also take a net's poly via out. Used only when the usual rip-up (wires only) did not help.
+// A poly via is planned before routing, right next to its gate stub; its pad and bridge can wall in a neighbour
+// (the neighbour has no way round the stub). So: take the via and the net's poly wires out, route the stuck nets
+// first, then put the via back as close as it now fits, and route again.
+// How you'd explain it: "the via stays out of the way until the stuck net has gone past, then it comes back."
+
+// Take the planned poly vias of one net out: exactly the pads they added, and their records.
+inline int takePlannedViasOut(unsigned int net, CornerStitch* planeRoots[3]) {
+    int n = 0;
+    for (size_t i = 0; i < viaRecords.size();) {
+        if (viaRecords[i].net == net && viaRecords[i].planned) {
+            for (auto& [plane, q] : viaRecords[i].added) deleteRectExactly(planeRoots[plane], q.x, q.y, q.w, q.h);
+            viaRecords.erase(viaRecords.begin() + i); ++n;
+        } else ++i;
+    }
+    return n;
+}
+
+// Nets (not stuck themselves) with a planned poly via close to the stuck nets, the nearest first.
+inline vector<unsigned int> viaVictims(int layer, const vector<unsigned int>& stuck, CornerStitch* planeRoots[3],
+                                       unordered_map<int, vector<RectRecord>>& rects) {
+    long bx0, by0, bx1, by1;
+    stuckNets(layer, planeRoots, rects, &bx0, &by0, &bx1, &by1);
+    const long MARGIN = 8;
+    bx0 -= MARGIN; by0 -= MARGIN; bx1 += MARGIN; by1 += MARGIN;
+    vector<pair<long, unsigned int>> ranked;
+    for (const ViaRecord& v : viaRecords) {
+        if (!v.planned || find(stuck.begin(), stuck.end(), v.net) != stuck.end()) continue;
+        ViaRule r = viaRule(v.stack);
+        if (v.x + r.padW <= bx0 || v.x >= bx1 || v.y + r.padH <= by0 || v.y >= by1) continue;
+        long cx = v.x + r.padW / 2, cy = v.y + r.padH / 2;
+        ranked.push_back({labs(cx - (bx0 + bx1) / 2) + labs(cy - (by0 + by1) / 2), v.net});
+    }
+    sort(ranked.begin(), ranked.end());
+    vector<unsigned int> out;
+    for (auto& r : ranked) if (find(out.begin(), out.end(), r.second) == out.end()) out.push_back(r.second);
+    return out;
+}
+
+// The room straight out from each gate stub of the stuck nets (the side away from the transistor), a few units deep.
+// How you'd explain it: "a stuck net leaves its gate through the end of the stub, so nobody may build there."
+inline vector<array<long,4>> roomInFrontOfStubs(const vector<unsigned int>& stuck, unordered_map<unsigned int, vector<CornerStitch*>>& polyByNet) {
+    const long DEPTH = 8;
+    auto isTrans = [](CornerStitch* t) { return t && (t->getAttr() == L_NTRANS || t->getAttr() == L_PTRANS); };
+    vector<array<long,4>> out;
+    for (unsigned int net : stuck) {
+        if (!polyByNet.count(net)) continue;
+        for (CornerStitch* t : polyByNet[net]) {
+            if (isTrans(t->top()))    out.push_back({t->getllx(), t->getlly() - DEPTH, t->geturx(), t->getlly()});   // stub under a transistor: leaves downwards
+            if (isTrans(t->bottom())) out.push_back({t->getllx(), t->getury(), t->geturx(), t->getury() + DEPTH});   // stub over a transistor: leaves upwards
+        }
+    }
+    return out;
+}
+
+inline bool ripUpViasAndReroute(int layer, CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
+                                unordered_map<int, vector<RectRecord>>& rectsByLayer, int maxIters) {
+    static int viaTrials = 0;
+    static const int MAX_TRIALS = getenv("SAM_VIA_RIPUP") ? atoi(getenv("SAM_VIA_RIPUP")) : 6;   // per run; 0 = off
+    if (layer != L_POLY || mainMetalAttr != L_LI) return false;      // poly vias are planned up front only with li first
+    vector<unsigned int> stuck = stuckNets(layer, planeRoots, rectsByLayer);
+    if (stuck.empty()) return false;
+    const size_t before = stuck.size();
+    vector<unsigned int> victims = viaVictims(layer, stuck, planeRoots, rectsByLayer);
+    auto routeAgain = [&]() {
+        for (int it = 1; it <= maxIters; ++it) {
+            routeLayer(layer, planeRoots, bloatedRoots, rectsByLayer, it);
+            if (stuckNets(layer, planeRoots, rectsByLayer).empty()) break;
+        }
+    };
+    // For each neighbour, two attempts. 0: its via stays out until the stuck nets are through, then comes back. 1: the via comes
+    // back first, but keeps clear of the room in front of the stuck nets' gate stubs (so it does not wall them in again).
+    for (size_t k = 0; k < victims.size() && k < 3; ++k) {
+        const unsigned int net = victims[k];
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (viaTrials >= MAX_TRIALS) return false;
+            ++viaTrials;
+            Snapshot snap = takeSnapshot(planeRoots, rectsByLayer);
+            takePlannedViasOut(net, planeRoots);
+            ripUpNet(layer, net, planeRoots);
+            rebuildRectsByLayer(planeRoots, rectsByLayer);
+            bool back = true;
+            unordered_map<unsigned int, vector<CornerStitch*>> byNet;
+            if (attempt == 1) {
+                rebuildLayerByNet(L_POLY, planeRoots, byNet, rectsByLayer);
+                viaKeepOut = roomInFrontOfStubs(stuck, byNet);
+                back = byNet.count(net) && placePolyViaForNet(net, byNet[net][0], planeRoots, bloatedRoots, rectsByLayer);
+                viaKeepOut.clear();
+                rebuildRectsByLayer(planeRoots, rectsByLayer);
+            }
+            routeFirst.clear(); routeFirst.insert(stuck.begin(), stuck.end());
+            routeAgain();                                // the stuck nets go first
+            routeFirst.clear();
+            if (attempt == 0) {                          // the via comes back after them
+                rebuildLayerByNet(L_POLY, planeRoots, byNet, rectsByLayer);
+                back = byNet.count(net) && placePolyViaForNet(net, byNet[net][0], planeRoots, bloatedRoots, rectsByLayer);
+                rebuildRectsByLayer(planeRoots, rectsByLayer);
+                routeAgain();
+            }
+            const size_t after = stuckNets(layer, planeRoots, rectsByLayer).size();
+            runStats.ripups++;
+            DBG(D_SUMMARY) << "via rip-up: net " << netList[net] << " attempt " << attempt << ": stuck nets " << before << " -> " << after
+                           << (back ? "" : ", via could not go back") << ((back && after < before) ? " (kept)\n" : " (taken back)\n");
+            if (back && after < before) { dropSnapshot(snap); return true; }
+            restoreSnapshot(snap, planeRoots, rectsByLayer);
+            rebuildRectsByLayer(planeRoots, rectsByLayer);
+        }
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Quality pass: routes that are much longer than the distance between their ports are usually walled in by another

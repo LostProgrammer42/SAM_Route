@@ -121,7 +121,7 @@ bool parseRectLine(
 // (planeRoots) and the bloated planes (bloatedRoots), and logged in rectsByLayer.
 // Skipped: inrect/outrect lines, and layers with no plane. A failed insert (e.g. overlapping
 // shapes) is reported and loading carries on.
-// NOTE: because inrect/outrect are skipped above, ioMap only ever receives "rect".
+// NOTE: because inrect/outrect are skipped above, ioMap only ever receives "rect" (the ports are kept in portHints).
 void loadRectsFromFile(
     const string &filename,
     CornerStitch* planeRoots[3],
@@ -151,7 +151,10 @@ void loadRectsFromFile(
             }
         }
         if (!parseRectLine(line, inout, net, layer, lx, ly, wx, wy)) continue;
-        if (inout == "inrect" || inout == "outrect") continue;
+        if (inout == "inrect" || inout == "outrect") {                 // not a shape: remember that this net is a port
+            if (net != "#") portHints[net] = {inout, lx, ly, lx + (long)wx, ly + (long)wy};
+            continue;
+        }
         ioMap[net] = inout;
         shapes.push_back({net, layer, lx, ly, lx + (long)wx, ly + (long)wy});
         lineText.push_back(line); lineNumbers.push_back(lineNo);
@@ -193,15 +196,25 @@ void loadRectsFromFile(
     }
 }
 
+// How far exportRect moved the whole cell (it moves it into the first quadrant when something sticks out to the left or below).
+inline long exportShiftX = 0, exportShiftY = 0;
+
+// Round `v` up to a multiple of `m` (m > 0), for v >= 0.
+inline long roundUpTo(long v, long m) { return ((v + m - 1) / m) * m; }
+
 // Writes the routed layout as a .rect file: the `bbox` line of the input (or the box around all shapes), then every filled
 // tile of the three planes as `rect <net> <layer> llx lly urx ury`, using the layer names from
 // layout.conf (m1 = li, m2 = met1, cuts pc / mcon). A contact tile writes two lines: its conductor and its cut.
+// If a shape reaches below 0 or to the left of 0 (wires and pads may stick out of the cell), the whole cell is moved right / up
+// by a multiple of 8, so the li tracks (pitch 8) and the 8 x 4 outline grid keep their places. SAM_NO_SHIFT=1 switches that off.
+// The box line is the input box moved the same way, made bigger (to a multiple of 8 x 4) if shapes stick out of it.
 void exportRect(CornerStitch* anchors[3], const string& filename) {
     const long VIS_MIN = -100;   // an infinite bound (should not happen on a filled tile) is clamped to this
     const long VIS_MAX =  100;
     ofstream fout(filename);
     if (!fout) { cerr << "Error: cannot write " << filename << "\n"; return; }
-    ostringstream body;           // the shapes are written first so the box around them is known
+    struct Line { string net, layer; long x0, y0, x1, y1; };
+    vector<Line> lines;           // the shapes are collected first so the box around them is known
     long minX = MAX_VALUE, minY = MAX_VALUE, maxX = MIN_VALUE, maxY = MIN_VALUE;
     for(int i=0; i<3; i++){
         if (!anchors[i]) continue;
@@ -242,8 +255,7 @@ void exportRect(CornerStitch* anchors[3], const string& filename) {
             // One line per file layer of this tile (a contact tile also writes its cut layer).
             minX = min(minX, llx); minY = min(minY, lly); maxX = max(maxX, urx); maxY = max(maxY, ury);
             for (const string& layerName : attrToFileLayers(t->getAttr()))
-                body << "rect " << net << " " << layerName << " "
-                     << llx << " " << lly << " " << urx << " " << ury << "\n";
+                lines.push_back({net, layerName, llx, lly, urx, ury});
 
         }
     }
@@ -251,9 +263,21 @@ void exportRect(CornerStitch* anchors[3], const string& filename) {
         const CutRule* cut = techRules.viaAbove(d.onNdiff ? "ndiffusion" : "pdiffusion");
         if (!cut) continue;
         long cx = d.x + (d.w - cut->width) / 2, cy = d.y + (d.h - cut->width) / 2;
-        body << "rect " << netList[d.net] << " " << cut->name << " " << cx << " " << cy << " " << cx + cut->width << " " << cy + cut->width << "\n";
+        lines.push_back({netList[d.net], cut->name, cx, cy, cx + cut->width, cy + cut->width});
     }
-    if (inputHasBBox) fout << "bbox " << inputBBox[0] << " " << inputBBox[1] << " " << inputBBox[2] << " " << inputBBox[3] << "\n";
-    else if (minX <= maxX) fout << "bbox " << minX << " " << minY << " " << maxX << " " << maxY << "\n";
-    fout << body.str();
+    static const bool noShift = getenv("SAM_NO_SHIFT") != nullptr;
+    long dx = 0, dy = 0;
+    if (!noShift && minX <= maxX) { if (minX < 0) dx = roundUpTo(-minX, 8); if (minY < 0) dy = roundUpTo(-minY, 8); }
+    exportShiftX = dx; exportShiftY = dy;
+    if (inputHasBBox) {
+        long bx0 = inputBBox[0] + dx, by0 = inputBBox[1] + dy, bx1 = inputBBox[2] + dx, by1 = inputBBox[3] + dy;
+        if (minX <= maxX && (minX + dx < bx0 || minY + dy < by0 || maxX + dx > bx1 || maxY + dy > by1)) {   // shapes stick out: make the box bigger
+            bx0 = min(bx0, minX + dx) / 8 * 8; by0 = min(by0, minY + dy) / 4 * 4;
+            bx1 = roundUpTo(max(bx1, maxX + dx), 8); by1 = roundUpTo(max(by1, maxY + dy), 4);
+        }
+        fout << "bbox " << bx0 << " " << by0 << " " << bx1 << " " << by1 << "\n";
+    }
+    else if (minX <= maxX) fout << "bbox " << minX + dx << " " << minY + dy << " " << maxX + dx << " " << maxY + dy << "\n";
+    for (const Line& l : lines)
+        fout << "rect " << l.net << " " << l.layer << " " << l.x0 + dx << " " << l.y0 + dy << " " << l.x1 + dx << " " << l.y1 + dy << "\n";
 }

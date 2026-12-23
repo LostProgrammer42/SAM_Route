@@ -145,6 +145,10 @@ inline unsigned long routeWidth(unsigned int attr) {
 constexpr unsigned int NET_NONE = 0;
 
 inline std::unordered_map<std::string, std::string> ioMap;     // net name -> "rect"/"inrect"/"outrect"
+// The nets the input marks as ports of the cell (`inrect` / `outrect` lines): they must be reachable from outside the cell.
+// The marker boxes themselves are not routed (ACT puts them near the top and bottom edge only as placeholders).
+struct PortHint { std::string kind; long x0, y0, x1, y1; };      // kind: "inrect" or "outrect"
+inline std::unordered_map<std::string, PortHint> portHints;      // net name -> hint (the last one wins)
 inline std::unordered_map<std::string, unsigned int> netMap;    // net name -> id
 inline std::vector<std::string> netList = {"#"};                // id -> net name
 inline unsigned int nextNetId = 1;

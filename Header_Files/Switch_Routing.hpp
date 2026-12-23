@@ -56,6 +56,10 @@ inline long dryRunCost = -1;
 // Set only while the final poly-to-li vias are placed: by then gate stubs carry their net name.
 inline bool gateStubsAreNamed = false;
 
+// Rectangles (x0, y0, x1, y1) that a via pad must keep clear of, spacing included. Only the via rip-up sets this: it is the room
+// in front of the gate stubs of the nets that are stuck, so that the via does not wall them in again.
+inline vector<array<long,4>> viaKeepOut;
+
 // A legal pad position and how far it is from the anchor.
 struct ViaSite { long x, y; long gap; long outside; long cdist; long tgap; };
 
@@ -320,7 +324,7 @@ vector<ViaAnchor> findViaAnchors(CornerStitch* planeRoots[3], int anchorPlane, C
         for (auto nb : nbrs) if (nb && seen.insert(nb).second) dq.push_back(nb);
 
         if (ext->getAttr() != tile->getAttr()) continue;
-        if (ext->getNet() != HASH_NET && !(gateStubsAreNamed && ext->getNet() == tile->getNet())) continue;
+        if (ext->getNet() != HASH_NET && ext->getNet() != tile->getNet()) continue;   // unlabelled, or already carrying this gate's net
 
         int Dir = 0; CornerStitch* trans = nullptr;
         if (isTrans(ext->bottom()))   { Dir = -1; trans = ext->bottom(); }
@@ -457,8 +461,18 @@ bool placeViaStack(CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
             if (r.net == net) m1Targets.push_back({r.lx, r.ly, r.lx + (long)r.wx, r.ly + (long)r.wy});
 
     auto sites = findViaSites(bloatedRoots, stack, net,
-                              a->getllx(), a->getlly(), a->geturx(), a->getury(), opt.flushOnly ? 400 : opt.maxSites, opt.flushOnly ? 6 : opt.radius,
+                              a->getllx(), a->getlly(), a->geturx(), a->getury(), (opt.flushOnly || !viaKeepOut.empty()) ? 400 : opt.maxSites, opt.flushOnly ? 6 : opt.radius,
                               m1Targets.empty() ? nullptr : &m1Targets, planeRoots);
+    if (!viaKeepOut.empty()) {
+        const ViaRule rule = viaRule(stack);
+        const long sp = layerBloat("polysilicon");
+        sites.erase(remove_if(sites.begin(), sites.end(), [&](const ViaSite& st) {
+            for (auto& k : viaKeepOut)
+                if (st.x - sp < k[2] && st.x + rule.padW + sp > k[0] && st.y - sp < k[3] && st.y + rule.padH + sp > k[1]) return true;
+            return false;
+        }), sites.end());
+        if ((int)sites.size() > opt.maxSites) sites.resize(opt.maxSites);
+    }
     if (opt.flushOnly) {        // keep the pads that sit directly on the stub and cover its full width
         vector<ViaSite> flush;
         for (auto& st : sites) if (st.gap == 0 && padCoversStubWidth(stack, st.x, st.y, a)) flush.push_back(st);
@@ -497,6 +511,7 @@ bool placeViaStack(CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
         rebuildRectsByLayer(planeRoots, rectsByLayer);
         out.fresh = true; out.stack = stack; out.x = s.x; out.y = s.y;
         out.placed = placed; out.claimed = oldNets;
+        for (auto& d : placed) for (auto& q : d.added) viaRecords.back().added.push_back({d.plane, q});   // the record of this via remembers its pads
         return true;
     }
     restoreNets();
@@ -779,6 +794,35 @@ bool attemptSwitchRouting(
     return true;
 }
 
+// How you'd explain it: build the poly via of ONE net next to one of its gate stubs. First choice is a pad sitting flat on
+// the stub (nothing to bridge); if there is none, accept a pad with a bridge. Used for every net at the start, and again
+// when a via rip-up has taken a net's via out and wants it back further away.
+bool placePolyViaForNet(unsigned int net, CornerStitch* polyTile,
+                        CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
+                        unordered_map<int, vector<RectRecord>>& rectsByLayer, bool wideSearch = false)
+{
+    const int polyPlane = layerNameToPlane("polysilicon");
+    const ViaStack stack = (mainMetalAttr == L_LI) ? VIA_POLY_LI : VIA_POLY_LI_M1;
+    DBG(D_VIA) << "Inter-layer via for net " << net << "\n";
+    rebuildBloatedPlanes(planeRoots, bloatedRoots, rectsByLayer);
+
+    gateStubsAreNamed = true;
+    ViaOptions opt;
+    opt.preferNearM1 = true;      // the M1 pad is joined to the net's M1 later
+    opt.flushOnly = true;          // first choice: a pad right on a gate stub, nothing to bridge
+    if (wideSearch) { opt.radius = 30; opt.maxSites = 40; }   // last resort for the pins: look further and try more spots
+    PlacedVia v = placeVia(planeRoots, bloatedRoots, rectsByLayer, stack, polyPlane, polyTile, opt);
+    if (!v) {                      // none free: accept a bridge
+        opt.flushOnly = false;
+        v = placeVia(planeRoots, bloatedRoots, rectsByLayer, stack, polyPlane, polyTile, opt);
+    }
+    gateStubsAreNamed = false;
+    if (!v) DBG(D_VIA) << "  No via stack placed for net " << net << "\n";
+    else    DBG(D_VIA) << "  Via stack placed at (" << v.x << "," << v.y << ") for net " << net << "\n";
+    if (v && !viaRecords.empty()) viaRecords.back().planned = true;   // the record placeViaStack just made
+    return (bool)v;
+}
+
 // Once the main metal is routed: for each net that has both poly and main metal, build a via stack next to a
 // gate extrusion (poly-LI with li first, poly-LI-M1 with met1 first). The metal pad is left as a separate
 // seed; the router connects it afterwards.
@@ -787,34 +831,14 @@ void placeInterlayerVias(
     CornerStitch* bloatedRoots[3],
     unordered_map<int, vector<RectRecord>>& rectsByLayer
 ) {
-    const int polyPlane = layerNameToPlane("polysilicon");
-
     unordered_map<unsigned int, vector<CornerStitch*>> localPolyByNet, localM1ByNet;
     rebuildLayerByNet(L_POLY, planeRoots, localPolyByNet, rectsByLayer);
     rebuildLayerByNet(mainMetalAttr, planeRoots, localM1ByNet, rectsByLayer);
-    // li first: poly meets the main metal (li) right away. met1 first: the stack goes up through li to met1.
-    const ViaStack stack = (mainMetalAttr == L_LI) ? VIA_POLY_LI : VIA_POLY_LI_M1;
 
     for (auto& [net, polyTiles] : localPolyByNet) {
         if (net == getNetId("#")) continue;
         if (!localM1ByNet.count(net)) continue;
-
-        DBG(D_VIA) << "Inter-layer via for net " << net << "\n";
-        rebuildBloatedPlanes(planeRoots, bloatedRoots, rectsByLayer);
-
-        gateStubsAreNamed = true;
-        ViaOptions opt;
-        opt.preferNearM1 = true;      // the M1 pad is joined to the net's M1 later
-        opt.flushOnly = true;          // first choice: a pad right on a gate stub, nothing to bridge
-        PlacedVia v = placeVia(planeRoots, bloatedRoots, rectsByLayer,
-                               stack, polyPlane, polyTiles[0], opt);
-        if (!v) {                      // none free: accept a bridge
-            opt.flushOnly = false;
-            v = placeVia(planeRoots, bloatedRoots, rectsByLayer, stack, polyPlane, polyTiles[0], opt);
-        }
-        gateStubsAreNamed = false;
-        if (!v) DBG(D_VIA) << "  No via stack placed for net " << net << "\n";
-        else    DBG(D_VIA) << "  Via stack placed at (" << v.x << "," << v.y << ") for net " << net << "\n";
+        placePolyViaForNet(net, polyTiles[0], planeRoots, bloatedRoots, rectsByLayer);
     }
     rebuildRectsByLayer(planeRoots, rectsByLayer);
 }

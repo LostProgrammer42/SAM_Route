@@ -6,6 +6,8 @@
 #include "Header_Files/Layout_Files.hpp"
 #include "Header_Files/Cleanup.hpp"
 #include "Header_Files/Options.hpp"
+#include "Header_Files/Power.hpp"
+#include "Header_Files/Repair.hpp"
 using namespace std;
 
 unordered_map<unsigned int, vector<CornerStitch*>> polysByNet, metalsByNet, lisByNet, substrateByNet;
@@ -23,6 +25,8 @@ int main(int argc, char** argv) {
     string inputFile = resolveInput(opt.input, techRules.rectInitDir);
     string outputFile = resolveOutput(opt.output, inputFile);
     filesystem::create_directories("SAM_Files");        // debug tile dumps go here
+    if (!getenv("SAM_ONE_TRY") && !getenv("SAM_EARLY_PINS") && !getenv("SAM_NO_POWER") && !getenv("SAM_NO_RETRY") && mainMetalAttr == L_LI)
+        return routeWithSecondChance(argv[0], opt, inputFile, outputFile);   // a long pin bridge: also try the pins before the routing, keep the better (Options.hpp)
 
     // Create plane roots
     CornerStitch* planeRoots[3];
@@ -136,6 +140,15 @@ int main(int argc, char** argv) {
         placeInterlayerVias(planeRoots, bloatedRoots, rectsByLayer);
         interlayerViasDone = true;
     }
+    long longestPin = 0;                                          // the most poly any pin added (STATS: maxpin)
+    if (getenv("SAM_EARLY_PINS") && mainMetalAttr == L_LI) {      // pins before the routing: the wires then route round them
+        rebuildRectsByLayer(planeRoots, rectsByLayer);
+        addSignalPins(planeRoots, bloatedRoots, rectsByLayer);
+        for (const PinResult& r : pinResults) {
+            longestPin = max(longestPin, r.cost);
+            if (r.state) DBG(D_SUMMARY) << "pin (planned): " << r.net << (r.state == 1 ? " contact added\n" : " NO METAL\n");
+        }
+    }
     for (int layer : routingAttrs) {
         int iter = 0;
         // the start of the main metal layer is remembered for the order pass (see improveByOrder)
@@ -151,6 +164,11 @@ int main(int argc, char** argv) {
                 DBG(D_SUMMARY) << "Max Iterations Reached for layer " << layer << "\n";
                 static const int RIPUP_ROUNDS = getenv("SAM_RIPUP") ? atoi(getenv("SAM_RIPUP")) : 12;   // total rip-up attempts per run; 0 = off
                 if (RIPUP_ROUNDS > 0 && ripUpAndReroute(layer, planeRoots, bloatedRoots, rectsByLayer, MAX_ITERS, RIPUP_ROUNDS)) {
+                    iter = 0;
+                    continue;
+                }
+                // last resort: also take a neighbour's poly via out (see ripUpViasAndReroute)
+                if (RIPUP_ROUNDS > 0 && ripUpViasAndReroute(layer, planeRoots, bloatedRoots, rectsByLayer, MAX_ITERS)) {
                     iter = 0;
                     continue;
                 }
@@ -252,6 +270,19 @@ int main(int argc, char** argv) {
     // CornerStitch* t =  findTileContaining(planeRoots[0], 25,12);
     // placeViaOnMetal(planeRoots,t,bloatedRoots,rectsByLayer);
     // changeAttrRect(planeRoots[0],-20,-20,10,10,L_POLYCON);
+    // after routing: every supply gets an mcon and an 8 x 8 met1 pad, then every port (inrect / outrect net) gets a metal pin (Power.hpp)
+    int supplyPads = addSupplyPads(planeRoots, rectsByLayer);
+    for (const PowerResult& r : powerResults)
+        DBG(D_SUMMARY) << "power: " << r.net << (r.placed ? " pad at (" + to_string(r.padX) + "," + to_string(r.padY) + ")" : string(" NO PAD (" + r.why + ")")) << "\n";
+    int newPins = addSignalPins(planeRoots, bloatedRoots, rectsByLayer);
+    repairMissing(planeRoots, bloatedRoots, rectsByLayer, MAX_ITERS, supplyPads, newPins);
+    for (const PinResult& r : pinResults) longestPin = max(longestPin, r.cost);
+    long missingNow = 0;
+    for (const PowerResult& r : powerResults) if (!r.placed) ++missingNow;
+    for (const PinResult& r : pinResults) if (r.state == 2) ++missingNow;   // still no room for a pad or pin: clear the wires, place it first, route again (Repair.hpp)
+    for (const PinResult& r : pinResults)
+        if (r.state) DBG(D_SUMMARY) << "pin: " << r.net << " (" << r.kind << ") " << (r.state == 1 ? "was poly only: contact added" : "NO METAL, contact could not be placed") << "\n";
+
     finalizeVias(planeRoots);   // cut all contact squares now that routing is finished
     finishGeometry(planeRoots, !getenv("SAM_NO_CLEANUP"));   // fill notches, then merge tiles (Cleanup.hpp)
     // one-line quality summary (category: summary)
@@ -268,12 +299,13 @@ int main(int argc, char** argv) {
         << " len(poly/li/m1)=" << runStats.length[0] << "/" << runStats.length[1] << "/" << runStats.length[2]
         << " bends=" << runStats.bends[0] + runStats.bends[1] + runStats.bends[2]
         << " vias(poly-li/li-m1/stack)=" << vPL << "/" << vLM << "/" << vPLM
-        << " deadFronts=" << runStats.deadFronts << " ripups=" << runStats.ripups << " unrouted=" << runStats.unrouted << " detour=" << detourTotal << "\n";
+        << " deadFronts=" << runStats.deadFronts << " ripups=" << runStats.ripups << " unrouted=" << runStats.unrouted << " detour=" << detourTotal << " pads=" << supplyPads << "/" << powerResults.size() << " pins=" << newPins << "/" << pinResults.size() << " missing=" << missingNow << " maxpin=" << longestPin << "\n";
     
     exportTiles(planeRoots[0], "SAM_Files/plane0_routed.sam");
     exportTiles(planeRoots[1], "SAM_Files/plane1_routed.sam");
     exportTiles(planeRoots[2], "SAM_Files/plane2_routed.sam");
     exportRect(planeRoots, outputFile);
+    if (exportShiftX || exportShiftY) DBG(D_SUMMARY) << "shift: " << filesystem::path(inputFile).stem().string() << " moved by (" << exportShiftX << "," << exportShiftY << ")\n";
     cerr << "Routed " << inputFile << " -> " << outputFile << "\n";
     if (opt.picture) writePicture(argv[0], outputFile);
 

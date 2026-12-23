@@ -131,3 +131,56 @@ inline string resolveOutput(const string& given, const string& inputFile) {
     if (!dir.empty()) filesystem::create_directories(dir);
     return dir.empty() ? file : (filesystem::path(dir) / file).string();
 }
+
+// A second chance for cells whose pins came out badly. Normally the pins are made after the routing, and that is what runs first.
+// If one of those pins needed a long poly bridge (the room next to its gate was used up by the wires), the cell is run again with
+// the pins planned BEFORE the routing, and the better of the two is kept: fewest unrouted nets, then fewest pads / pins missing,
+// then the smaller total detour, then the shorter wire. Cells with no long pin bridge run once, as before.
+// SAM_ONE_TRY=1 runs a single try, SAM_EARLY_PINS=1 plans the pins before the routing.
+struct TryResult { bool ok = false; long unrouted = 0, missing = 0, detour = 0, len = 0, maxpin = 0; string log; filesystem::path rect; };
+
+inline TryResult runOneTry(const char* program, const Options& o, const string& cell, const filesystem::path& dir, const string& env) {
+    TryResult r;
+    filesystem::create_directories(dir);
+    string dbg = getenv("SAM_DEBUG") ? string(getenv("SAM_DEBUG")) + ",summary" : "summary";
+    string cmd = "SAM_ONE_TRY=1 SAM_DEBUG=" + dbg + " " + env + " " + shellQuote(program) + " -i " + shellQuote(cell) + " -T " + shellQuote(o.tech)
+               + " -o " + shellQuote(dir.string());
+    if (!o.confDir.empty()) cmd += " -c " + shellQuote(o.confDir);
+    if (!o.layers.empty())  cmd += " -l " + shellQuote(o.layers);
+    if (o.picture)          cmd += " -p";
+    FILE* pipe = popen((cmd + " 2>&1").c_str(), "r");
+    if (!pipe) return r;
+    char buf[4096];
+    while (fgets(buf, sizeof buf, pipe)) r.log += buf;
+    r.ok = pclose(pipe) == 0;
+    size_t at = r.log.find("STATS cell=");
+    if (at == string::npos) { r.ok = false; return r; }
+    string line = r.log.substr(at, r.log.find('\n', at) - at);
+    auto number = [&](const string& key, size_t from = 0) { size_t k = line.find(key, from); return k == string::npos ? -1L : atol(line.c_str() + k + key.size()); };
+    r.unrouted = number("unrouted="); r.detour = number("detour=");
+    long lp = number("len(poly/li/m1)="), l1 = 0, l2 = 0;
+    size_t k = line.find("len(poly/li/m1)="); if (k != string::npos) { sscanf(line.c_str() + k, "len(poly/li/m1)=%ld/%ld/%ld", &lp, &l1, &l2); }
+    r.len = lp + l1 + l2;
+    r.missing = number("missing="); r.maxpin = number("maxpin=");
+    for (auto& e : filesystem::directory_iterator(dir)) if (e.path().extension() == ".rect") r.rect = e.path();
+    return r;
+}
+
+inline int routeWithSecondChance(const char* program, const Options& o, const string& cell, const string& outputFile) {
+    filesystem::path tmp = filesystem::path(outputFile).parent_path() / (".tries_" + filesystem::path(outputFile).stem().string());
+    const long longPin = 40;                                   // a pin that added more poly than this had no room near its gate
+    TryResult a = runOneTry(program, o, cell, tmp / "first", "");
+    if (!a.ok) { cerr << "FAILED: " << cell << "\n" << a.log; filesystem::remove_all(tmp); return 1; }
+    TryResult b;
+    if (a.maxpin > longPin) b = runOneTry(program, o, cell, tmp / "second", "SAM_EARLY_PINS=1");
+    auto key = [](const TryResult& r) { return tuple<long,long,long,long>(r.unrouted, r.missing, r.detour, r.len); };
+    const TryResult* best = (b.ok && key(b) < key(a)) ? &b : &a;       // a tie keeps the first try
+    cout << best->log;
+    if (b.ok) cout << "try: pins " << (best == &b ? "before" : "after") << " the routing kept (unrouted " << a.unrouted << "/" << b.unrouted << ", missing " << a.missing << "/" << b.missing
+                   << ", detour " << a.detour << "/" << b.detour << ", after/before)\n";
+    filesystem::copy_file(best->rect, outputFile, filesystem::copy_options::overwrite_existing);
+    filesystem::path pdf = best->rect; pdf.replace_extension(".pdf");
+    if (filesystem::exists(pdf)) filesystem::copy_file(pdf, filesystem::path(outputFile).replace_extension(".pdf"), filesystem::copy_options::overwrite_existing);
+    filesystem::remove_all(tmp);
+    return 0;
+}

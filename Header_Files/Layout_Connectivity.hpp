@@ -10,7 +10,7 @@
 #include "Corner_Stitch.hpp"
 using namespace std;
 
-struct ViaRecord { ViaStack stack; long x, y; unsigned int net; };   // x,y = pad lower-left
+struct ViaRecord { ViaStack stack; long x, y; unsigned int net; vector<pair<int, PadRect>> added; bool planned = false; };   // x,y = pad lower-left; added = what its pads put on each plane (so a via rip-up can take exactly that out); planned = placed up front for the net's pin (not by a layer hop)
 inline vector<ViaRecord> viaRecords;
 inline CornerStitch** viaPlaneRoots = nullptr;   // main sets this once
 

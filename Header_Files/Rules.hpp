@@ -55,6 +55,7 @@ struct Rules {
     std::string rectInPath, rectInitDir;   // where ACT looks for routed cells / writes unrouted ones
     long metalAlignX = 0, metalAlignY = 0; // cell width / height must be a multiple of these (in pitches)
     bool pinOnFirstMetal = true;
+    std::string vddName = "Vdd", gndName = "GND";   // the supply nets (prs2net.conf: global_vdd / global_gnd)
     std::vector<std::string> unreadLayoutKeys;   // layout.conf settings Rules does not use (possible unmodelled rules)
 
     // Lookups -------------------------------------------------------------
@@ -99,6 +100,8 @@ struct Rules {
             metalAlignX = pc.getInt("lefdef.metal_align.x_dim", 0);
             metalAlignY = pc.getInt("lefdef.metal_align.y_dim", 0);
             pinOnFirstMetal = pc.getInt("lefdef.pin_layer", 1) == 1;
+            vddName = pc.getStr("net.global_vdd", vddName);
+            gndName = pc.getStr("net.global_gnd", gndName);
             // horiz_metal 0: even ACT metals (m2, m4, ...) are horizontal. 1: odd ones are.
             int horizOdd = (int)pc.getInt("lefdef.horiz_metal", 0);
             for (auto& m : metals) m.horizontal = ((m.index % 2) == 1) == (horizOdd == 1);

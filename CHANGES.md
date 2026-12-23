@@ -26,3 +26,12 @@
 - Batch 24: quality rip-up back (SAM_QUALITY, off by default, worth 8 best), search ties no longer depend on memory addresses, run statistics exact after rip-up - see Changes/Batch_24.md
 - Batch 25: quality rip-up now on by default (12 trials, worth 8), via-bridge bug fixed (met1 hops that silently failed), `detour=` in the STATS line, cell-outline wall tried (opt-in only) - see Changes/Batch_25.md
 - Batch 26: order pass (opt-in), staircases joined, a hop must beat the direct route, arm slid onto the pad (fewer bends), Scripts/Gen_Cells.sh - see Changes/Batch_26.md
+- Groundwork (no router change): Tools/power_audit.py and Changes/Power_Plan.md - supply pads (0 of 76 ready) and pins for poly-only nets (79 without metal)
+- Batch 27: poly hop tried when poly has no route; gate stubs named for the net count as via anchors (`Changes/Batch_27.md`)
+- Batch 28: rip-up removes only what a wire added (pins stay), last-resort via rip-up, XOR2X1__mx routed (`Changes/Batch_28.md`)
+- Batch 29: supply pads (mcon + 8 x 8 met1) after routing, cell moved into the first quadrant (`Changes/Batch_29.md`)
+- Batch 30: ports (`inrect`/`outrect` nets) remembered; gate-only ports get a poly contact + li pin after the supply pads, poly-rule check with undo (`Changes/Batch_30.md`), `Tools/run_pnr_check.sh`, `Tools/pnr_mini/`
+- Batch 31: ear at a stub (trimOverhangAtEnd), pins with a long bridge are retried - see Changes/Batch_31.md
+- Batch 32: repair for a missing pad/pin (rip-up, place first, route again); pin check ignores old poly breaks - see Changes/Batch_32.md
+- Batch 33: wire leaves a wide stub from the end facing the run, ear under a stub, second try with early pins for long pin bridges - see Changes/Batch_33.md
+- Batch 34: flattenPushOut, no climb to the tile middle (Changes/Batch_34.md)

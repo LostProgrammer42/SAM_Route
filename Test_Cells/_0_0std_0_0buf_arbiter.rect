@@ -1,0 +1,61 @@
+bbox 0 0 88 44
+rect _u ndiffusion 36 6 41 16 right
+rect Vdd pdiffusion 36 23 41 31 right
+rect # polysilicon 34 4 36 6
+rect # ntransistor 34 6 36 16
+rect _v polysilicon 34 16 36 18
+rect _v polysilicon 34 21 36 23
+rect # ptransistor 34 23 36 31
+rect # polysilicon 34 31 36 33
+rect # ndiffusion 29 6 34 16
+rect _u pdiffusion 29 23 34 31 center
+rect # polysilicon 27 4 29 6
+rect # ntransistor 27 6 29 16
+rect a polysilicon 27 16 29 18
+rect a polysilicon 27 21 29 23
+rect # ptransistor 27 23 29 31
+rect # polysilicon 27 31 29 33
+rect GND ndiffusion 22 6 27 16 center
+rect Vdd pdiffusion 22 23 27 31 center
+rect # polysilicon 20 4 22 6
+rect # ntransistor 20 6 22 16
+rect b polysilicon 20 16 22 18
+rect b polysilicon 20 21 22 23
+rect # ptransistor 20 23 22 31
+rect # polysilicon 20 31 22 33
+rect # ndiffusion 15 6 20 16
+rect _v pdiffusion 15 23 20 31 center
+rect # polysilicon 13 4 15 6
+rect # ntransistor 13 6 15 16
+rect _u polysilicon 13 16 15 18
+rect _u polysilicon 13 21 15 23
+rect # ptransistor 13 23 15 31
+rect # polysilicon 13 31 15 33
+rect _v ndiffusion 8 6 13 16 left
+rect Vdd pdiffusion 8 23 13 31 left
+rect v ndiffusion 54 10 59 16 right
+rect _u pdiffusion 54 23 59 33 right
+rect # polysilicon 52 8 54 10
+rect # ntransistor 52 10 54 16
+rect _v polysilicon 52 16 54 18
+rect _v polysilicon 52 21 54 23
+rect # ptransistor 52 23 54 33
+rect # polysilicon 52 33 54 35
+rect GND ndiffusion 47 10 52 16 left
+rect v pdiffusion 47 23 52 33 left
+rect u ndiffusion 72 10 77 16 right
+rect _v pdiffusion 72 23 77 33 right
+rect # polysilicon 70 8 72 10
+rect # ntransistor 70 10 72 16
+rect _u polysilicon 70 16 72 18
+rect _u polysilicon 70 21 72 23
+rect # ptransistor 70 23 72 33
+rect # polysilicon 70 33 72 35
+rect GND ndiffusion 65 10 70 16 left
+rect u pdiffusion 65 23 70 33 left
+inrect GND m1 80 36 84 40
+inrect Vdd m1 56 36 60 40
+outrect v m1 40 4 44 8
+inrect b m1 32 36 36 40
+outrect u m1 8 4 12 8
+inrect a m1 8 36 12 40
