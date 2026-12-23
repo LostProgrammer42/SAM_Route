@@ -2,12 +2,17 @@
 Route
 *.o
 
+# random docs
+CHANGES.md
+Changes/
+
 # results of a run
 Output_Rects/
 SAM_Files/
 layout.pdf
 .regress_check/
 Baseline/
+Scripts/pnr_check/out
 
 # magic DRC work folder (made by Tools/drc_magic.sh)
 drc_work/

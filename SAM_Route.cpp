@@ -8,13 +8,14 @@
 #include "Header_Files/Options.hpp"
 #include "Header_Files/Power.hpp"
 #include "Header_Files/Repair.hpp"
+#include "Header_Files/Tap_Cell.hpp"
 using namespace std;
 
 unordered_map<unsigned int, vector<CornerStitch*>> polysByNet, metalsByNet, lisByNet, substrateByNet;
 
 int main(int argc, char** argv) {
     initDebug();
-    mainMetalAttr = getenv("SAM_MET1_FIRST") ? L_M1 : L_LI;     // see Layers.hpp
+    mainMetalAttr = L_LI;     // li is the main metal, see Layers.hpp
     Options opt;
     if (!parseOptions(argc, argv, opt)) { printUsage(cerr); return 1; }
     if (opt.help) { printUsage(cout); return 0; }
@@ -24,6 +25,7 @@ int main(int argc, char** argv) {
     else { viaTable[VIA_LI_M1].lowW = viaTable[VIA_LI_M1].lowH = 0; viaTable[VIA_POLY_LI].topW = viaTable[VIA_POLY_LI].topH = 0; }                   // met1 first: the old full-size li pad
     string inputFile = resolveInput(opt.input, techRules.rectInitDir);
     string outputFile = resolveOutput(opt.output, inputFile);
+    if (isTapCell(inputFile)) return routeTapCell(inputFile, outputFile);   // well tap: nothing to route, only contacts and pads (Tap_Cell.hpp)
     filesystem::create_directories("SAM_Files");        // debug tile dumps go here
     if (!getenv("SAM_ONE_TRY") && !getenv("SAM_EARLY_PINS") && !getenv("SAM_NO_POWER") && !getenv("SAM_NO_RETRY") && mainMetalAttr == L_LI)
         return routeWithSecondChance(argv[0], opt, inputFile, outputFile);   // a long pin bridge: also try the pins before the routing, keep the better (Options.hpp)
@@ -39,13 +41,6 @@ int main(int argc, char** argv) {
     viaPlaneRoots = planeRoots;   // lets electricallyAdjacent follow via footprints between planes
 
     loadRectsFromFile(inputFile, planeRoots, bloatedRoots, rectsByLayer);
-    {   // the cell outline (Boundary.hpp): the bbox line of the input, or the box round the shapes
-        long mnx = LONG_MAX, mny = LONG_MAX, mxx = LONG_MIN, mxy = LONG_MIN;
-        for (auto& kv : rectsByLayer) for (auto& r : kv.second) {
-            mnx = min(mnx, r.lx); mny = min(mny, r.ly); mxx = max(mxx, r.lx + (long)r.wx); mxy = max(mxy, r.ly + (long)r.wy);
-        }
-        setCellBoundary(mnx, mny, mxx, mxy);
-    }
 
     DBG(D_PLANES) << "\n=== PLANE " << 0 << " ===\n";
     exportTiles(planeRoots[0], "SAM_Files/plane0.sam");

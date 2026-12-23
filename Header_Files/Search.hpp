@@ -277,7 +277,9 @@ inline void flattenPushOut(vector<Point>& path, bool atEnd, CornerStitch* bloate
             cand.insert(cand.end(), path.begin() + 3, path.end());
             cand = tidyPolyline(cand);
             bool free = lineIsFree(bloatedRoot, srcRef, p0, corner) && lineIsFree(bloatedRoot, srcRef, corner, p3);
-            if (free && polyLength(cand) < polyLength(path)) path = cand;
+            // A straight line between two stub ends would sit on the stubs' edge row and overhang both by one unit (a 1 x 1 pocket
+            // poly width error in mirrored ginvx7); the original dip lands the wire properly. Only the L is taken.
+            if (free && cand.size() >= 3 && polyLength(cand) < polyLength(path)) path = cand;
         }
     }
     if (atEnd) reverse(path.begin(), path.end());
@@ -319,6 +321,48 @@ inline void landWholeWidth(vector<Point>& path, bool atEnd, CornerStitch* realRo
     if (!lineIsFree(bloatedRoot, srcRef, p2, e2) || !lineIsFree(bloatedRoot, srcRef, p, p2)) return;
     path[ie] = e2; path[ip] = p2;
     path = tidyPolyline(path);
+}
+
+// Keep the stub's alignment. The path starts at the middle of a stub, steps 1 sideways (inside the stub) and runs straight to a
+// wide pad whose edge is 1 further out than the stub allows (stub centre x=28, pad range 29..32). Keep the stub's x for the whole run
+// and let the wire hang 1 off the pad's edge; the pad is widened by that unit afterwards (cleanup already does this).
+// How you'd explain it: "do not jog to fit the pad; the pad can grow by one unit, the stub cannot."
+inline void alignWithStub(vector<Point>& path, bool atEnd, CornerStitch* realRoot, CornerStitch* bloatedRoot, CornerStitch* srcRef, long W) {
+    if (path.size() != 3 || W != 2) return;
+    if (atEnd) reverse(path.begin(), path.end());
+    Point a = path[0], b = path[1], c = path[2];
+    bool jogH = (a.y == b.y && a.x != b.x) && (b.x == c.x && b.y != c.y);          // sideways step, then a vertical run
+    bool jogV = (a.x == b.x && a.y != b.y) && (b.y == c.y && b.x != c.x);
+    bool ok = (jogH || jogV) && abs(jogH ? a.x - b.x : a.y - b.y) == 1;
+    if (ok) {
+        long lo = W / 2, hi = W - lo;
+        auto metalAt = [&](Point e, Point from) -> CornerStitch* {                  // own metal just beyond e, looking away from `from`
+            double dx = (double)((e.x > from.x) - (e.x < from.x)) * 0.1, dy = (double)((e.y > from.y) - (e.y < from.y)) * 0.1;
+            double sx = jogH ? 0.0 : 0.1, sy = jogH ? 0.1 : 0.0;                    // test both sides of the line
+            for (double sd : {1.0, -1.0}) {
+                CornerStitch* t = findTileContaining(realRoot, e.x + dx + sx * sd, e.y + dy + sy * sd);
+                if (t && !t->isSpace() && t->getNet() == srcRef->getNet() && t->getAttr() == srcRef->getAttr()) return t;
+            }
+            return nullptr;
+        };
+        // the stub: the metal at the start point itself (a sits inside it)
+        CornerStitch* stub = findTileContaining(realRoot, a.x + 0.1, a.y + 0.1);
+        if (!stub || stub->isSpace() || stub->getNet() != srcRef->getNet() || stub->getAttr() != srcRef->getAttr()) ok = false;
+        CornerStitch* pad = ok ? metalAt(c, b) : nullptr;
+        if (ok && pad) {
+            long sFrom = (jogH ? stub->getllx() : stub->getlly()) + lo, sTo = (jogH ? stub->geturx() : stub->getury()) - hi;
+            long pFrom = (jogH ? pad->getllx() : pad->getlly()) + lo, pTo = (jogH ? pad->geturx() : pad->getury()) - hi;
+            long x = jogH ? a.x : a.y;
+            bool stubExact = sFrom == sTo && x == sFrom;                              // narrow stub, a is on its centre
+            bool padWide = pTo - pFrom >= 3;
+            bool padOff1 = (x == pFrom - 1) || (x == pTo + 1);                         // the stub's line is 1 outside the pad's range
+            if (stubExact && padWide && padOff1) {
+                Point c2 = jogH ? Point{a.x, c.y} : Point{c.x, a.y};
+                if (lineIsFree(bloatedRoot, srcRef, a, c2)) path = {a, c2};
+            }
+        }
+    }
+    if (atEnd) reverse(path.begin(), path.end());
 }
 
 // A wire that runs along beside its own metal and stops at the metal's corner can hang one unit past it, leaving a thin
@@ -702,174 +746,4 @@ inline SearchResult searchLookahead(const SearchTask& taskIn, int depth, int tar
     }
     DBG(D_SEARCH) << "  lookahead: gave up after 400 rounds\n";
     return res;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Edge-interval search. The plain search (searchPath) lets a wire enter a tile at one point only: the point
-// nearest to where it left the last tile. That is why it makes staircases. Here the wire may cross into a
-// neighbour at several places along the shared edge: straight ahead, lined up with the target, or at either end
-// of the edge. The state is (tile, entry point, orientation of the last wire segment), and a bend is counted
-// when the wire really turns, so the bend price means what it says.
-
-enum Orient { O_NONE = 0, O_H = 1, O_V = 2 };
-
-struct Legs {                       // how to get from p to q when the last leg must run along `last`
-    long length = 0; int bends = 0; int finalOrient = O_NONE;
-    bool hasCorner = false; Point corner{0, 0};
-};
-
-inline Legs connectLegs(Point p, int orient, Point q, int last) {
-    Legs r;
-    long dx = llabs(q.x - p.x), dy = llabs(q.y - p.y);
-    r.length = dx + dy;
-    int perp = last == O_H ? O_V : O_H;
-    long Lc = last == O_H ? dx : dy, Lp = last == O_H ? dy : dx;
-    if (Lc == 0 && Lp == 0) { r.finalOrient = orient; return r; }
-    if (Lp == 0) { r.bends = (orient != O_NONE && orient != last); r.finalOrient = last; return r; }
-    if (Lc == 0) { r.bends = (orient != O_NONE && orient != perp); r.finalOrient = perp; return r; }
-    r.hasCorner = true;
-    r.corner = last == O_H ? Point{p.x, q.y} : Point{q.x, p.y};      // first the leg across, then the leg that enters
-    r.bends = (orient != O_NONE && orient != perp) + 1;
-    r.finalOrient = last;
-    return r;
-}
-
-inline SearchResult searchIntervalOnce(const SearchTask& task, const set<CornerStitch*>& restartedAt,
-                                       CornerStitch*& restartTile, Point& restartPoint, int& restartOrient) {
-    SearchResult res;
-    using Key = tuple<CornerStitch*, long, long, int>;
-    struct Info { long g; Key prev; bool hasPrev; bool hasCorner; Point corner; bool done; };
-    map<Key, Info> info;
-    using QItem = tuple<long, long, long, Key>;                          // f, g, order found, key (ties: first found, not lowest address)
-    priority_queue<QItem, vector<QItem>, greater<QItem>> open;
-    long found = 0;
-    auto h = [&](Point p) { return llabs(p.x - task.goalPoint.x) + llabs(p.y - task.goalPoint.y); };
-    int goalOrient = (task.goalNormal == LEFT || task.goalNormal == RIGHT) ? O_H : O_V;
-    int startOrient = task.firstNormal == -1 ? O_NONE : ((task.firstNormal == LEFT || task.firstNormal == RIGHT) ? O_H : O_V);
-    if (restartOrient != -2) startOrient = restartOrient;
-
-    Key startKey{task.startTile, task.startPoint.x, task.startPoint.y, startOrient};
-    info[startKey] = {0, startKey, false, false, {0, 0}, false};
-    open.push({h(task.startPoint), 0, found++, startKey});
-    unordered_set<CornerStitch*> seen;
-    long expansions = 0;
-
-    // terminal "node": reached the end; stored under a key with orient 9
-    Key endKey{nullptr, 0, 0, 9};
-    long endG = LONG_MAX; Key endFrom = startKey; Legs endLegs; bool endAtPoint = false;
-
-    while (!open.empty()) {
-        auto [f, g, order, key] = open.top(); open.pop();
-        if (f >= endG) break;                                    // nothing left can beat the best end found
-        Info& cur = info[key];
-        if (cur.done || g > cur.g) continue;
-        cur.done = true;
-        if (++expansions > 150000) { res.exhausted = false; break; }
-        CornerStitch* tile = get<0>(key);
-        Point p{get<1>(key), get<2>(key)};
-        int orient = get<3>(key);
-        seen.insert(tile);
-        bool isStart = (key == startKey);
-
-        if (!isStart && !restartedAt.count(tile) && !tile->isSpace() && !tile->isBloat() &&
-            tile->getNet() == task.srcRef->getNet() && tile->getAttr() == task.srcRef->getAttr() &&
-            electricallyAdjacent(tile, task.srcOrigin)) {
-            restartTile = tile; restartPoint = p; restartOrient = orient; return res;
-        }
-        // end 1: this tile holds the goal point
-        if (tile == task.goalTile || tile->containsPointAllEdges(task.goalPoint.x, task.goalPoint.y)) {
-            Legs l = connectLegs(p, orient, task.goalPoint, goalOrient);
-            long tot = g + l.length + task.bendCost * l.bends;
-            if (tot < endG) { endG = tot; endFrom = key; endLegs = l; endAtPoint = true; }
-        }
-        // end 2: metal of our net that is already joined to the target
-        if (!isStart && !tile->isSpace() && !tile->isBloat() && tile->getNet() == task.srcRef->getNet() &&
-            tile->getAttr() == task.srcRef->getAttr() && electricallyAdjacent(tile, task.dstOrigin)) {
-            if (g < endG) { endG = g; endFrom = key; endLegs = Legs(); endAtPoint = false; }
-        }
-
-        const pair<vector<CornerStitch*>, int> moves[4] = {
-            {rightNeighbors(tile), RIGHT}, {topNeighbors(tile), UP}, {leftNeighbors(tile), LEFT}, {bottomNeighbors(tile), DOWN}};
-        for (const auto& [nbrs, d] : moves) {
-            if (isStart && task.firstNormal != -1 && d != task.firstNormal) continue;
-            bool horizontalMove = (d == LEFT || d == RIGHT);
-            int crossOrient = horizontalMove ? O_H : O_V;
-            for (CornerStitch* n : nbrs) {
-                if (!n || !wireMayEnter(n, task.srcRef)) continue;
-                // the shared edge, as a range of cells along it
-                long lo, hi, fixedCoord;
-                if (horizontalMove) {
-                    lo = max(tile->getlly(), n->getlly()); hi = min(tile->getury(), n->getury()) - 1;
-                    fixedCoord = d == RIGHT ? n->getllx() : n->geturx() - 1;
-                } else {
-                    lo = max(tile->getllx(), n->getllx()); hi = min(tile->geturx(), n->geturx()) - 1;
-                    fixedCoord = d == UP ? n->getlly() : n->getury() - 1;
-                }
-                if (hi < lo) continue;
-                long along[4] = {horizontalMove ? p.y : p.x, horizontalMove ? task.goalPoint.y : task.goalPoint.x, lo, hi};
-                set<long> tried;
-                const long FAR = 1000000;                 // the plane's outer tiles run to "infinity": ignore their far ends
-                for (int idx = 0; idx < 4; ++idx) {
-                    long a = along[idx];
-                    if (idx >= 2 && (a > FAR || a < -FAR)) continue;
-                    a = min(max(a, lo), hi);
-                    if (!tried.insert(a).second) continue;
-                    Point q = horizontalMove ? Point{fixedCoord, a} : Point{a, fixedCoord};
-                    Legs l = connectLegs(p, orient, q, crossOrient);
-                    long ng = g + l.length + task.bendCost * l.bends;
-                    Key nk{n, q.x, q.y, l.finalOrient};
-                    auto it = info.find(nk);
-                    if (it != info.end() && it->second.g <= ng) continue;
-                    info[nk] = {ng, key, true, l.hasCorner, l.corner, false};
-                    open.push({ng + h(q), ng, found++, nk});
-                }
-            }
-        }
-    }
-    res.visited.assign(seen.begin(), seen.end());
-    if (endG == LONG_MAX) return res;
-
-    // walk back: list of (key) from start to the end state
-    vector<Key> chain;
-    for (Key k = endFrom;; k = info[k].prev) { chain.push_back(k); if (!info[k].hasPrev) break; }
-    reverse(chain.begin(), chain.end());
-    for (size_t i = 1; i < chain.size(); ++i) {
-        const Info& in = info[chain[i]];
-        Point a{get<1>(chain[i-1]), get<2>(chain[i-1])}, b{get<1>(chain[i]), get<2>(chain[i])};
-        vector<Point> piece{a};
-        if (in.hasCorner) piece.push_back(in.corner);
-        piece.push_back(b);
-        res.pieces.push_back(piece);
-        res.costs.push_back(llabs(a.x - b.x) + llabs(a.y - b.y));
-    }
-    if (endAtPoint) {
-        Point a{get<1>(endFrom), get<2>(endFrom)};
-        vector<Point> piece{a};
-        if (endLegs.hasCorner) piece.push_back(endLegs.corner);
-        piece.push_back(task.goalPoint);
-        res.pieces.push_back(piece);
-        res.costs.push_back(endLegs.length);
-    }
-    res.found = true;
-    res.endedAtGoalPoint = endAtPoint;
-    return res;
-}
-
-inline SearchResult searchIntervalPath(const SearchTask& first) {
-    SearchTask task = withUsableFirstMove(first);
-    set<CornerStitch*> restartedAt;
-    bool wasRestarted = false;
-    int restartOrient = -2;
-    vector<CornerStitch*> allVisited;
-    for (int attempt = 0; attempt < 30; ++attempt) {
-        CornerStitch* restartTile = nullptr; Point restartPoint{0, 0};
-        SearchResult r = searchIntervalOnce(task, restartedAt, restartTile, restartPoint, restartOrient);
-        r.visited.insert(r.visited.end(), allVisited.begin(), allVisited.end());
-        if (!restartTile) { r.restarted = wasRestarted; return r; }
-        allVisited = r.visited;
-        restartedAt.insert(restartTile);
-        task.startTile = restartTile; task.startPoint = restartPoint; task.firstNormal = -1;
-        wasRestarted = true;
-    }
-    return SearchResult();
 }

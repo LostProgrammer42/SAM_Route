@@ -1,8 +1,8 @@
 bbox 0 0 32 48
-rect A polysilicon 13 3 22 5
-rect A polysilicon 20 5 22 6
+rect A polysilicon 13 2 22 4
+rect A polysilicon 20 4 22 6
 rect Y ndiffusion 22 6 27 16
-rect A polysilicon 13 5 15 6
+rect A polysilicon 13 4 15 6
 rect Y ndiffusion 8 6 13 16
 rect # ntransistor 20 6 22 16
 rect A polysilicon 20 16 22 23

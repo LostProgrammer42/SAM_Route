@@ -91,6 +91,7 @@ def main():
         full = demangle(f)                       # e.g. cell::gac1x0, syn::var_one_bit<f>
         if only and f[:-5] not in only and full not in only:
             continue
+        if "::" not in full: continue      # e.g. welltap_svt: Dali places it, not the design
         ns, rest = full.split("::", 1)
         base = re.sub(r"<.*", "", rest)
         targs = re.search(r"<(.*)>", rest)

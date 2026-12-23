@@ -122,7 +122,7 @@ struct Grid {
         for (Cell c = m; same(c) && depth < 60; c = {c.first + dx, c.second + dy}) ++depth;
         long wide = 1;                                       // cells along the edge line, both ways
         for (int dir = -1; dir <= 1; dir += 2)
-            for (Cell c = {m.first + dir * dy, m.second + dir * dx}; same(c) && wide < 60; c = {c.first + dir * dy, c.second + dir * dx}) ++wide;
+            for (Cell c = {m.first + dir * dy, m.second + dir * dx}; at(c) == net && wide < 60; c = {c.first + dir * dy, c.second + dir * dx}) ++wide;   // the wire's own net only: a transistor under the stub is not a wall to be wide against
         (void)solid;
         return depth > wide;
     }

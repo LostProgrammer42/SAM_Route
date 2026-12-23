@@ -413,7 +413,7 @@ inline int addSignalPinsInOrder(const vector<string>& names, CornerStitch* plane
             rebuildLayerByNet(L_POLY, planeRoots, polyByNet, rects);
             const long polyBefore = polyLengthOfNet(rects, net);
             set<pair<long,long>> breaksBefore;                         // poly rule breaks the net already has (the input or the routing made them): the pin is not blamed for those
-            if (!getenv("SAM_NO_BASE")) polyOfNetIsClean(rects, net, nullptr, nullptr, &breaksBefore);
+            polyOfNetIsClean(rects, net, nullptr, nullptr, &breaksBefore);
             bool ok = false, wide = false;                                // wide: look further and try more spots (last resort)
             viaKeepOut = bannedPads[name];                               // spots a retry told this port to stay off
             // Try to build the pin; if its poly breaks a rule, take it back, keep clear of that pad and try another spot.

@@ -14,7 +14,7 @@ struct WireRec {
     long lx, ly, wx, wy;
     unsigned int net, attr;
     bool alive = true;
-    bool exact = false;                    // parts is known: removal takes out only what the wire added (SAM_OLD_WIRE_REMOVAL=1: everything of the net inside its box)
+    bool exact = false;                    // parts is known: removal takes out only what the wire added
     vector<array<long,4>> parts;           // x, y, w, h: the parts of the wire's box that were empty before it was drawn
 };
 
@@ -49,8 +49,7 @@ inline void logWire(int plane, long lx, long ly, unsigned long wx, unsigned long
 // How you'd explain it: a wire is drawn a little into the metal at each end (the pin it joins). Taking the wire out must not
 // take that bit of pin with it, so the wire remembers the parts it really added and only those are removed.
 inline void removeWire(CornerStitch*& root, const WireRec& w) {
-    static const bool oldRemoval = getenv("SAM_OLD_WIRE_REMOVAL") != nullptr;
-    if (w.exact && !oldRemoval) {
+    if (w.exact) {
         for (auto& q : w.parts) deleteRectExactly(root, q[0], q[1], q[2], q[3]);
         coalesce(root, 20);
         return;

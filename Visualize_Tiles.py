@@ -1,297 +1,124 @@
 # ---------- USAGE ----------
-# Run without an argument:
-#   python plot.py
-#   -> saves the output as "layout.pdf" in the current directory
+#   python3 Visualize_Tiles.py [out] [options]
 #
-# Run with an output name:
-#   python plot.py <name>
-#   -> saves the output as "Visuals/<name>.pdf"
+#   no 'out'          -> layout.pdf in the current directory
+#   out = name        -> Visuals/<name>.pdf
+#   out = dir/x.pdf   -> exactly there (the folder is created). The router's -p option uses this.
 #
-# Run with a name ending in .pdf:
-#   python plot.py out/cell.pdf
-#   -> saves exactly there (the folder is created). The router's -p option uses this.
+# Options (they replace commenting / uncommenting lines in the script):
+#   --show            open a window (matplotlib) after saving         (this was the commented-out plt.show())
+#   --open            open the saved PDF in the system's PDF viewer
+#   --no-pdf          do not write a PDF (use together with --show)
+#   --legend          add a layer legend
+#   --names           write the tile names
+#   --all-labels      a net label on every tile (default: once per shape)
+#   --no-nets         no net labels at all
+#   --no-outlines     no thin outline round each shape
+#   --boundaries      black edge on every tile
+#   --planes DIR      where plane0_routed.sam .. plane2_routed.sam are (default SAM_Files)
+#   --rect FILE       routed .rect file to take the diffusion contacts (ndc, pdc, psc, nsc) from. The tile planes do not hold
+#                     them. Default: the .rect with the same name as the PDF, if it exists. --no-rect switches this off.
 #
 # Example:
-#   python plot.py routed_layout
-#   -> Visuals/routed_layout.pdf
-#
-# The "Visuals" directory is created automatically if it does not exist.
+#   python3 Visualize_Tiles.py out/cell.pdf --legend --open
 # ----------------------------------------------------------------------
 
+import argparse
 import ast
-from matplotlib import pyplot as plt
-from matplotlib.patches import Rectangle
-from matplotlib.patches import Patch
-import sys
 import os
 
-# ---------- CONFIG ----------
-plane_files = [
-    ("SAM_Files/plane0_routed.sam", 0),
-    ("SAM_Files/plane1_routed.sam", 1),
-    ("SAM_Files/plane2_routed.sam", 2)
-]
-
-Tile_boundaries = False
-Tile_names = False
-Tile_nets = True
-Tile_edge_color = True
-Shape_outlines = True    # thin dark outline round each whole shape (tiles of one net and layer that touch are one shape)
-Label_once = True        # one net label per shape, not one per tile
-Zoom_to_fit = True
-Legend = False
-
-# ---------- COLOR MAP ----------
-def layer_color(layer):
-    layer = layer.lower()
-    if layer == "none":
-        return "white"
-    if layer == "ndiff":
-        return "green"
-    if layer == "pdiff":
-        return "blue"
-    if layer == "ntransistor":
-        return "#006400"   # dark green
-    if layer == "ptransistor":
-        return "#00008B"   # dark blue
-    if layer == "polysilicon":
-        return "red"
-    if layer.startswith("m") and layer != "mcon":
-        return "purple"
-    if layer == "left":
-        return "orange"
-    if layer == "right":
-        return "cyan"
-    if layer == "top":
-        return "pink"
-    if layer == "bottom":
-        return "black"
-    if layer == "li":
-        return "#ECBA6F"
-    if layer == "polycon":
-        return "#12A7BB"
-    if layer == "mcon":
-        return "#6D2483"
-    return "gray"
-
-def layer_hatch(layer):
-    layer = layer.lower()
-    if layer == "polycon" or layer == "mcon":
-        return "xxxx"
-    return None  # no hatch
-# ---------- LOAD ALL TILES ----------
-all_tiles = []
-
-for fname, plane in plane_files:
-    with open(fname) as f:
-        tiles = ast.literal_eval(f.read())
-        for t in tiles:
-            t["plane"] = plane
-            all_tiles.append(t)
+import Visualize_Common as vc
 
 
-# ---------- SHAPES (merge touching tiles) ----------
-# How you'd explain it: the router stores a shape as several tiles. To draw it as one shape we put every unit
-# square of the same plane + layer + net in a set, find the groups of squares that touch (a shape), draw the line
-# where a square of the shape meets a square that is not in it, and write the net label once per shape.
-def shape_cells(tiles):
-    cells = {}
-    for t in tiles:
-        if not t["filled"] or t["layer"].lower() == "none":
+def load_tile_boxes(planes_dir, names):
+    boxes = []
+    for plane in range(3):
+        with open(os.path.join(planes_dir, f"plane{plane}_routed.sam")) as f:
+            for t in ast.literal_eval(f.read()):
+                if not t["filled"] or t["layer"].lower() == "none":
+                    continue
+                net = str(t["net"]) if t["net"] != 0 else ""
+                boxes.append(vc.Box(vc.tile_layer(t["layer"]), net, t["llx"], t["lly"], t["llx"] + t["wx"], t["lly"] + t["wy"],
+                                    plane, t["name"] if names else ""))
+    return boxes
+
+
+# ---------- diffusion contacts from the routed .rect ----------
+def read_rect_boxes(path):
+    out, bbox = [], None
+    with open(path) as f:
+        for line in f:
+            p = line.split()
+            if len(p) >= 7 and p[0] == "rect":
+                out.append((p[1], p[2], *map(int, p[3:7])))
+    return out
+
+def find_shift(tile_boxes, rect_rows):
+    """The router dumps its planes before it moves the cell into the first quadrant, so the .rect can be shifted against the tiles.
+    Match the mcons (else the poly contacts) of both to find the shift (dx, dy): rect = tile + shift."""
+    for tile_layer, rect_layer in (("mcon", "mcon"), ("polycon", "pc")):
+        tiles = {(b.x0, b.y0, b.x1, b.y1) for b in tile_boxes if b.layer == tile_layer}
+        rects = {(r[2], r[3], r[4], r[5]) for r in rect_rows if r[1] == rect_layer}
+        if not tiles or not rects:
             continue
-        key = (t["plane"], t["layer"], t["net"])
-        c = cells.setdefault(key, set())
-        for x in range(int(t["llx"]), int(t["llx"] + t["wx"])):
-            for y in range(int(t["lly"]), int(t["lly"] + t["wy"])):
-                c.add((x, y))
-    return cells
+        t0 = next(iter(sorted(tiles)))
+        best = None
+        for r in rects:
+            dx, dy = r[0] - t0[0], r[1] - t0[1]
+            score = sum((t[0] + dx, t[1] + dy, t[2] + dx, t[3] + dy) in rects for t in tiles)
+            if best is None or score > best[0]:
+                best = (score, dx, dy)
+        if best and best[0] >= max(1, len(tiles) // 2):
+            return best[1], best[2]
+    return None
 
-def split_into_shapes(cells):
-    shapes, seen = [], set()
-    for start in cells:
-        if start in seen:
-            continue
-        shape, stack = set(), [start]
-        seen.add(start)
-        while stack:
-            x, y = stack.pop()
-            shape.add((x, y))
-            for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-                if n in cells and n not in seen:
-                    seen.add(n)
-                    stack.append(n)
-        shapes.append(shape)
-    return shapes
+def contact_boxes(tile_boxes, rect_path):
+    rows = read_rect_boxes(rect_path)
+    shift = find_shift(tile_boxes, rows)
+    if shift is None:
+        print("note: could not line up", rect_path, "with the tile planes; diffusion contacts not drawn")
+        return []
+    dx, dy = shift
+    cuts = []
+    for net, layer, x0, y0, x1, y1 in rows:
+        key = vc.rect_layer(layer)
+        if key in vc.CUTS:
+            cuts.append(vc.Box(key, net, x0 - dx, y0 - dy, x1 - dx, y1 - dy, 1))
+    return cuts
 
-def outline_segments(shape):
-    """Unit edges where the shape ends, joined into straight runs."""
-    horiz, vert = {}, {}                       # y -> sorted x list ; x -> sorted y list
-    for (x, y) in shape:
-        if (x, y - 1) not in shape: horiz.setdefault(y, []).append(x)
-        if (x, y + 1) not in shape: horiz.setdefault(y + 1, []).append(x)
-        if (x - 1, y) not in shape: vert.setdefault(x, []).append(y)
-        if (x + 1, y) not in shape: vert.setdefault(x + 1, []).append(y)
-    segs = []
-    for fixed, vals, is_h in [(k, v, True) for k, v in horiz.items()] + [(k, v, False) for k, v in vert.items()]:
-        vals = sorted(vals)
-        start = prev = vals[0]
-        for v in vals[1:] + [None]:
-            if v is None or v != prev + 1:
-                segs.append(((start, fixed), (prev + 1, fixed)) if is_h else ((fixed, start), (fixed, prev + 1)))
-                if v is not None: start = v
-            if v is not None: prev = v
-    return segs
 
-def label_spot(shape):
-    """A point inside the shape, near its middle: the square closest to the centre of the shape's box."""
-    xs = [c[0] for c in shape]; ys = [c[1] for c in shape]
-    mx, my = (min(xs) + max(xs) + 1) / 2, (min(ys) + max(ys) + 1) / 2
-    x, y = min(shape, key=lambda c: (c[0] + 0.5 - mx) ** 2 + (c[1] + 0.5 - my) ** 2)
-    return x + 0.5, y + 0.5
+def main():
+    p = argparse.ArgumentParser(description="Draw the three tile planes of the last router run.")
+    vc.add_common_arguments(p)
+    p.add_argument("--planes", default="SAM_Files", help="folder with plane0_routed.sam .. plane2_routed.sam")
+    p.add_argument("--rect", help="routed .rect to take the diffusion contacts from")
+    p.add_argument("--no-rect", action="store_true", help="do not draw the diffusion contacts")
+    p.add_argument("--names", action="store_true", help="write the tile names")
+    p.add_argument("--all-labels", action="store_true", help="a net label on every tile, not once per shape")
+    args = p.parse_args()
 
-# ---------- PLOT ----------
-fig, ax = plt.subplots(figsize=(12, 9))
+    vc.use_backend(args.show)
+    import matplotlib.pyplot as plt
 
-PLANE_STYLE = {
-    0: dict(alpha=0.60),
-    1: dict(alpha=0.45),
-    2: dict(alpha=0.30),
-}
-for t in all_tiles:
-    color = layer_color(t["layer"])
-    hatch = layer_hatch(t["layer"])
-    filled = t["filled"]
-    style = PLANE_STYLE[t["plane"]]
-    rect = Rectangle(
-        (t["llx"], t["lly"]),
-        t["wx"],
-        t["wy"],
-        linewidth=0.5 if filled else 1,
-        edgecolor="black" if Tile_boundaries else (color if (filled and Tile_edge_color) else "none"),
-        facecolor=color if filled else "none",
-        hatch=hatch if filled else None,
-        alpha= style["alpha"] if filled else 1.0,
-        zorder=10 + t["plane"]   # higher plane on top
-    )
-    ax.add_patch(rect)
-    if Tile_names:
-        cx = t["llx"] + t["wx"] / 2
-        cy = t["lly"] + t["wy"] / 2
-        ax.text(
-            cx, cy, t["name"],
-            ha="center", va="center",
-            fontsize=7,
-            color="black",
-            zorder=30
-        )
-    # draw net id (only if filled)
-    if filled and t["net"] != 0 and Tile_nets and not Label_once:
-        cx = t["llx"] + t["wx"] / 2
-        cy = t["lly"] + t["wy"] / 2
-        ax.text(cx, cy, str(t["net"]),
-                ha="center", va="center",
-                fontsize=8, color="black",
-                zorder=20)
+    path = vc.output_path(args.out, "layout.pdf")
+    boxes = load_tile_boxes(args.planes, args.names)
+    rect_path = args.rect or os.path.splitext(path)[0] + ".rect"
+    if not args.no_rect and os.path.exists(rect_path):
+        cuts = contact_boxes(boxes, rect_path)
+        if cuts:
+            boxes = [b for b in boxes if b.layer != "librdrcon"] + cuts          # exact cuts replace the "li under a cut" tiles
+    opts = dict(boundaries=args.boundaries, names=args.names, outlines=not args.no_outlines,
+                nets=not args.no_nets, label_once=not args.all_labels)
 
-# ---------- SHAPE OUTLINES AND LABELS ----------
-if Shape_outlines or (Label_once and Tile_nets):
-    for (plane, layer, net), cells in shape_cells(all_tiles).items():
-        for shape in split_into_shapes(cells):
-            if Shape_outlines:
-                for (a, b) in outline_segments(shape):
-                    ax.plot([a[0], b[0]], [a[1], b[1]], color="black", linewidth=0.5, alpha=0.7,
-                            solid_capstyle="butt", zorder=15 + plane)
-            if Label_once and Tile_nets and net != 0:
-                lx, ly = label_spot(shape)
-                ax.text(lx, ly, str(net), ha="center", va="center", fontsize=8, color="black", zorder=25)
+    fig, ax = plt.subplots(figsize=(12, 9))
+    vc.draw_boxes(ax, boxes, opts)
+    vc.draw_outlines_and_labels(ax, boxes, opts)
+    vc.fit_axes(ax, boxes)
+    ax.set_title("Corner Stitch Layout (3 planes)")
+    if args.legend:
+        vc.draw_legend(ax, boxes)
+    vc.finish(fig, path, args)
 
-# ---------- AXES ----------
-ax.set_aspect("equal", adjustable="box")
-ax.set_xlabel("x")
-ax.set_ylabel("y")
-ax.set_title("Corner Stitch Layout (3 planes)")
-# ax.grid(True, linestyle=":", linewidth=0.5)
 
-if Zoom_to_fit: 
-    valid_tiles = [
-        t for t in all_tiles
-        if t["filled"] and t["layer"].lower() != "none"
-    ]
-
-    # compute bounds only from valid tiles
-    xs = [t["llx"] for t in valid_tiles] + [t["llx"] + t["wx"] for t in valid_tiles]
-    ys = [t["lly"] for t in valid_tiles] + [t["lly"] + t["wy"] for t in valid_tiles]
-
-    ax.set_xlim(min(xs) - 5, max(xs) + 5)
-    ax.set_ylim(min(ys) - 5, max(ys) + 5)
-else: 
-    xs = [t["llx"] for t in all_tiles] + [t["llx"] + t["wx"] for t in all_tiles]
-    ys = [t["lly"] for t in all_tiles] + [t["lly"] + t["wy"] for t in all_tiles]
-    ax.set_xlim(min(xs) - 5, max(xs) + 5)
-    ax.set_ylim(min(ys) - 5, max(ys) + 5)
-
-if Legend:
-    present_layers = []
-
-    # collect only visible layers
-    for t in all_tiles:
-        layer = t["layer"].lower()
-        if t["filled"] and layer not in present_layers:
-            present_layers.append(layer)
-
-    legend_elements = []
-
-    for layer in present_layers:
-
-        # use plane-0 alpha as default
-        alpha = PLANE_STYLE[0]["alpha"]
-
-        legend_elements.append(
-            Patch(
-                facecolor=layer_color(layer),
-                hatch=layer_hatch(layer),
-                alpha=alpha,
-                edgecolor=(0,0,0,0.3) if hatch else (0,0,0,0),
-                linewidth=0,
-                label=layer
-            )
-        )
-
-    ax.legend(
-        handles=legend_elements,
-        title="Layers",
-        loc="upper left",
-        bbox_to_anchor=(1.02, 1),
-        fontsize=11,
-        title_fontsize=13,
-
-        # increase patch size
-        handlelength=2.2,
-        handleheight=1.3,
-        handletextpad=0.8,
-        borderpad=1.2,
-        labelspacing=0.8,
-
-        frameon=True
-    )
-
-# ---------- SAVE PDF ----------
-if len(sys.argv) > 1 and sys.argv[1].endswith(".pdf"):
-    output_path = sys.argv[1]
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-elif len(sys.argv) > 1:
-    output_name = sys.argv[1]
-    output_path = os.path.join("Visuals", output_name + ".pdf")
-    os.makedirs("Visuals", exist_ok=True)
-else:
-    output_path = "layout.pdf"
-
-plt.savefig(
-    output_path,
-    bbox_inches="tight",
-    facecolor="white",
-    format="pdf"
-)
-
-#plt.show()
-
+if __name__ == "__main__":
+    main()

@@ -202,8 +202,6 @@ vector<ViaSite> findViaSites(CornerStitch* bloatedRoots[3], ViaStack stack, unsi
 struct PadUndo { int plane; PadRect pad; bool wasEmpty; vector<PadRect> added; };   // wasEmpty: nothing was in the pad area before
 
 // The empty parts of the rectangle (x, y, w, h) on this plane, as rectangles.
-inline bool oldViaLink() { static const bool v = getenv("SAM_OLD_VIA_LINK") != nullptr; return v; }
-
 vector<PadRect> emptyPartsOf(CornerStitch* root, const PadRect& pr) {
     vector<PadRect> out;
     for (auto* t : tilesInRect(root, pr.x, pr.y, pr.w, pr.h)) {
@@ -215,17 +213,11 @@ vector<PadRect> emptyPartsOf(CornerStitch* root, const PadRect& pr) {
     return out;
 }
 
-// Take back what insertViaPads added. Default: exactly that, also where the pad overlapped metal that was already
+// Take back what insertViaPads added: exactly that, also where the pad overlapped metal that was already
 // there and where it has merged with a neighbouring tile of the same net (deleteRect alone leaves such pads behind).
-// SAM_KEEP_TEST_PADS=1: the older behaviour. A pad is only removed from a plane that was empty before, and a pad that
-// merged with its neighbour stays. Those left-over pads are stray metal, but the router reuses them: routes come out
-// about 1.5 % shorter. Kept as an option until the reuse is planned on purpose.
 inline void undoPads(CornerStitch* planeRoots[3], const vector<PadUndo>& done) {
-    static const bool keepTestPads = getenv("SAM_KEEP_TEST_PADS") != nullptr;
-    for (auto& d : done) {
-        if (keepTestPads) { if (d.wasEmpty) deleteRect(planeRoots[d.plane], d.pad.x, d.pad.y, d.pad.w, d.pad.h); }
-        else for (auto& q : d.added) deleteRectExactly(planeRoots[d.plane], q.x, q.y, q.w, q.h);
-    }
+    for (auto& d : done)
+        for (auto& q : d.added) deleteRectExactly(planeRoots[d.plane], q.x, q.y, q.w, q.h);
 }
 
 // Insert one pad per layer of `stack` at (x,y). All-or-nothing: if a plane refuses, what this call
@@ -349,7 +341,6 @@ void rebuildBloatedPlanes(CornerStitch* planeRoots[3], CornerStitch* bloatedRoot
     for (auto& kv : rectsByLayer)
         for (auto& r : kv.second)
             insertTileRect(bloatedRoots[r.plane], r.lx, r.ly, r.wx, r.wy, r.attr, r.net, r.virt);
-    for (int p = 0; p < 3; ++p) addBoundaryFrame(bloatedRoots[p]);      // the wall round the cell (Boundary.hpp)
 
     static const vector<string> allLayers = {"ndiff","pdiff","ntransistor","ptransistor","polysilicon","m1","li"};
     for (const auto& layer : allLayers) {
@@ -423,7 +414,7 @@ void sortSitesByBridgeCost(vector<ViaSite>& sites, CornerStitch* planeRoots[3], 
                 CornerStitch* pad = findTileContaining(planeRoots[anchor.plane], s.x + rule.padW / 2.0, s.y + rule.padH / 2.0);
                 if (a && pad && electricallyAdjacent(pad, a)) cost = 0;           // touches already: no bridge needed
                 else if (a) {
-                    RoutePair link = { a->getllx(), a->getlly(), (pad && !oldViaLink()) ? pad->getllx() : s.x, (pad && !oldViaLink()) ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad (SAM_OLD_VIA_LINK=1: the old corner)
+                    RoutePair link = { a->getllx(), a->getlly(), pad ? pad->getllx() : s.x, pad ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad
                     dryRunRoute = true; dryRunCost = -1;
                     bool ok = attemptRoutePair(link, anchor.plane, planeRoots, bloatedRoots, rects, 0, false, false, true, true);
                     dryRunRoute = false;
@@ -498,7 +489,7 @@ bool placeViaStack(CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
             continue;
         }
         if (!pad || !electricallyAdjacent(pad, a)) {
-            RoutePair link = { a->getllx(), a->getlly(), (pad && !oldViaLink()) ? pad->getllx() : s.x, (pad && !oldViaLink()) ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad (SAM_OLD_VIA_LINK=1: the old corner)
+            RoutePair link = { a->getllx(), a->getlly(), pad ? pad->getllx() : s.x, pad ? pad->getlly() : s.y, net };   // aim at the pad tile itself: its footprint corner can be outside the li pad
             if (!attemptRoutePair(link, anchor.plane, planeRoots, bloatedRoots, rectsByLayer, 0, false, false, true, true)) {
                 DBG(D_VIA) << "Via bridge failed at (" << s.x << "," << s.y << "), trying next site\n";
                 viaRecords.pop_back();

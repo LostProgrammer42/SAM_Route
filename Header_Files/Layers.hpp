@@ -184,7 +184,7 @@ inline int attrToPlane(unsigned int attr) {
 
 // Which metal is the main routing layer. The other one is the escape layer: a net hops onto it (two vias)
 // only when the main layer is blocked or the detour is long. li first (default) keeps met1 free for the routers
-// that run above the cells; SAM_MET1_FIRST=1 gives the older met1-first behaviour. Set once in main.
+// that run above the cells. Set once in main.
 inline unsigned int mainMetalAttr = L_LI;
 inline unsigned int escapeMetalAttr() { return mainMetalAttr == L_LI ? L_M1 : L_LI; }
 inline int mainMetalPlane()   { return attrToPlane(mainMetalAttr); }

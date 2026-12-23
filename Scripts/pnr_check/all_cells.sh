@@ -9,8 +9,8 @@ H=$(cd "$(dirname "$0")" && pwd)
 RD=$(cd "${1:-$H/../../Out_Rects}" && pwd); V=${2:-}
 export AREA=${AREA:-30}
 OUTD=${OUT:-$H/out}; mkdir -p $OUTD; S=$OUTD/summary_${V:-base}.txt; : > $S
-if [ -n "$V" ]; then L=$(ls "$RD" | grep "__$V\.rect$" | sed "s/__$V\.rect$//")
-else L=$(ls "$RD" | grep "\.rect$" | grep -Ev "__[a-z]{2}\.rect$" | sed 's/\.rect$//'); fi
+if [ -n "$V" ]; then L=$(ls "$RD" | grep "__$V\.rect$" | sed "s/__$V\.rect$//" | grep "_0_0")
+else L=$(ls "$RD" | grep "\.rect$" | grep -Ev "__[a-z]{2}\.rect$" | sed 's/\.rect$//' | grep "_0_0"); fi
 np=0; nf=0
 for n in $L; do
   ONLY=$n bash $H/test_cells.sh "$RD" $V > /dev/null 2>&1
@@ -20,7 +20,7 @@ for n in $L; do
     grep -q "^=== done" $G || why="interact stopped early ($(grep -m1 -i 'fatal\|error\|unknown\|abort' $G | head -c 80))"
     [ -f $D/rects/$n.rect ] && grep -q "^MACRO $n\$" $D/design.lef 2>/dev/null || why="${why:+$why; }cell not used from its rect"
     [ "$(ls $D/rect_new 2>/dev/null | wc -l)" = 0 ] || why="${why:+$why; }new unrouted rects written"
-    bad=$(sed -n '/Cells with failed power/,/Please review/p' $G | grep "POWER\|GROUND" | grep -v welltap_svt | awk '{print $1 $2 $3 $4 $5}')
+    bad=$(sed -n '/Cells with failed power/,/Please review/p' $G | grep "POWER\|GROUND" | awk '{print $1 $2 $3 $4 $5}')
     [ -z "$bad" ] || why="${why:+$why; }PWRoute fails: $bad"
     [ -s $D/design.guide ] || why="${why:+$why; }no SPRoute guide"
     ov=$(grep "Final Overflow" $G | tail -1 | awk '{print $NF}'); [ "${ov:-x}" = 0 ] || why="${why:+$why; }overflow ${ov:-?}"

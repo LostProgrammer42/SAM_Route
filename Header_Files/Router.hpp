@@ -284,12 +284,10 @@ inline void takeBackWires(CornerStitch*& root, size_t from) {
 // A hop (two vias and a wire on the other layer) is taken when the direct route is long. But the hop's own wire can be
 // just as long: then it only adds two vias. So the hop is tried for real, and kept only if its wire plus the price of
 // its vias beats the direct route we already had. Otherwise everything the hop did is taken back and the caller
-// goes on with the direct route. SAM_HOP_ALWAYS=1 keeps every hop that works (the old behaviour).
+// goes on with the direct route.
 // How you'd explain it: "don't pay for two vias unless they save wire."
 inline bool hopIfItPaysOff(const RoutePair& rpair, int iter, int anchorPlane, CornerStitch* planeRoots[3], CornerStitch* bloatedRoots[3],
                            unordered_map<int, vector<RectRecord>>& rects, long directCost) {
-    static const bool always = getenv("SAM_HOP_ALWAYS") != nullptr;
-    if (always) return attemptSwitchRouting(rpair, iter, anchorPlane, planeRoots, bloatedRoots, rects);
     const long VIA_COST = 10, MARGIN = 4;                                 // two vias = 20 = HOP_WORTH_LENGTH
     auto wireNow = [&]() { return runStats.length[0] + runStats.length[1] + runStats.length[2]; };
     Snapshot before = takeSnapshot(planeRoots, rects);
@@ -346,7 +344,6 @@ bool attemptRoutePair(
             insertTileRect(bloatedRoots[r.plane], r.lx, r.ly, r.wx, r.wy, r.attr, r.net, r.virt);
         }
     }
-    for (int p = 0; p < 3; ++p) addBoundaryFrame(bloatedRoots[p]);      // the wall round the cell (Boundary.hpp)
     
     // Bloating (per-plane)
     vector<string> allLayers = {"ndiff","pdiff","ntransistor","ptransistor","polysilicon","m1", "li"};
@@ -504,109 +501,9 @@ bool attemptRoutePair(
         pathTilesD.push_back(curD);
         visitedTilesD.push_back(end);
 
-        int route_ittr = 0;
         bool meet = false;
         int deadFront = 0;   // 1 = src front ran out of room, 2 = dst front
 
-        auto advanceOneStep = [&](CornerStitch*& cur, Point& curPoint, const Point& targetPoint,
-            vector<unsigned long>& routeCosts, vector<vector<Point>>& pathPieces, vector<CornerStitch*>& pathTiles,
-            vector<CornerStitch*>& visitedTiles, bool isSrc, int firstNormal = -1) -> bool{
-
-            long MAX_TRIES = 1000;
-            long i = 0;
-            while(cur && i++<1000){
-                vector<CornerStitch*> rightTiles  = rightNeighbors(cur);
-                vector<CornerStitch*> topTiles    = topNeighbors(cur);
-                vector<CornerStitch*> leftTiles   = leftNeighbors(cur);
-                vector<CornerStitch*> bottomTiles = bottomNeighbors(cur);
-                CornerStitch* next = nullptr;
-                CornerStitch* prev = pathTiles.back();
-                Point exit;
-                long bestCost = LONG_MAX;
-                bool isFirstStep = pathPieces.empty();
-
-                 for (auto& [nbrs, dir] : vector<pair<vector<CornerStitch*>, int>>{
-                        {rightTiles,  RIGHT},
-                        {topTiles,    UP},
-                        {leftTiles,   LEFT},
-                        {bottomTiles, DOWN}
-                    }) {
-                    // Enforce normal direction on first step only
-                    if (isFirstStep && firstNormal != -1 && dir != firstNormal) continue;
-
-                    for (auto nbr : nbrs) {
-                        if(nbr == pathTiles.back() && nbr == visitedTiles.back()) continue;
-                        if(count(visitedTiles.begin(),visitedTiles.end(),nbr) > 0 && count(pathTiles.begin(),pathTiles.end(),nbr) == 0 ) continue;
-                        if(cur->isBloat()){
-                            if(pathTiles.size()==2 || (prev && prev->isBloat())){
-                                if(nbr->isBloat()) continue;
-                                else if(!(nbr->isSpace() || (nbr->getAttr()==src->getAttr() && nbr->getNet()==src->getNet()))) continue;
-                            }
-                            else if(!(!nbr->isBloat() && cur->getAttr()==nbr->getAttr() && cur->getNet()==nbr->getNet())) continue;
-                        }
-                        else if(!(nbr->isSpace() || (nbr->getAttr()==src->getAttr() && nbr->getNet()==src->getNet()))) continue;
-                        
-
-                        Point candidate = findClosestPoint(nbr, targetPoint);
-                        long cost = llabs(candidate.x - targetPoint.x) +
-                                    llabs(candidate.y - targetPoint.y);
-                        
-                        if (cost < bestCost) {
-                            bestCost = cost;
-                            next = nbr;
-                        }
-                    }
-                }
-
-                if(!next || bestCost==LONG_MAX){
-                    if (pathPieces.empty()) { deadFront = isSrc ? 1 : 2; return false; }
-                    curPoint = pathPieces.back().front();
-                    pathPieces.pop_back();
-                    routeCosts.pop_back();
-                    next = pathTiles.back();
-                    pathTiles.pop_back();
-                    visitedTiles.pop_back();
-                    visitedTiles.push_back(cur);
-                    cur = next;
-                    continue;
-                }
-                if(count(pathTiles.begin(),pathTiles.end(),next) > 0){
-                    while(cur != next){
-                        cur = pathTiles.back();
-                        curPoint = pathPieces.back().front();
-                        pathTiles.pop_back();
-                        pathPieces.pop_back();
-                        routeCosts.pop_back();
-                    }
-                    continue;
-                }
-                if(next->getNet() == start->getNet() && !next->isBloat()){
-                    CornerStitch* origin = isSrc ? start : end;
-                    // CornerStitch* check = findTileContaining(planeRoots[layerToPlane(attrToLayer(next->getAttr()))],next->getllx()+0.1)
-                    if(electricallyAdjacent(next,origin)){
-                        cur = next;
-                        curPoint = findClosestPoint(next,targetPoint);
-                        routeCosts.clear(); pathTiles.clear(); pathPieces.clear();
-                        pathTiles.push_back(cur);
-                        visitedTiles.push_back(cur);
-                    }
-                }
-                
-                exit = findClosestPoint(next, curPoint); 
-                bool defaultH = (firstNormal == LEFT || firstNormal == RIGHT);
-                bool dir  = inferPreferHorizontal(pathPieces, defaultH);
-                pathPieces.push_back(pathInTile(cur, curPoint, exit, dir));
-                pathTiles.push_back(cur);
-                visitedTiles.push_back(cur);
-                unsigned long pathCost = llabs(curPoint.x - exit.x) + llabs(curPoint.y - exit.y);
-                routeCosts.push_back(pathCost);
-
-                cur = next;
-                curPoint = exit;
-                return true;
-            }
-            return false;
-        };
         // Push straight out of the port by P = ceil(W/2) so the first bend is at least
         // half a width off the tile edge. Returns false if there's no room in front.
         auto advanceStepOne = [&](const Port& port, CornerStitch* bloatedRoot, CornerStitch* src,
@@ -617,7 +514,7 @@ bool attemptRoutePair(
             if (!portPushOut(port, bloatedRoot, src, tip, P)) return false;
             pieces.push_back({curPoint, tip});
             costs.push_back(P);
-            tiles.push_back(cur);       // keep tiles/pieces in step, like advanceOneStep
+            tiles.push_back(cur);       // keep tiles/pieces in step
             visited.push_back(cur);
             curPoint = tip;             // cur stays: the stub lies inside the first (band) tile
             return true;
@@ -632,15 +529,13 @@ bool attemptRoutePair(
         if (curS == curD || curS->containsPointAllEdges(curPointD.x, curPointD.y) || curD->containsPointAllEdges(curPointS.x, curPointS.y)) 
             meet = true;
         // -------- A* search (new) --------
-        static const bool useOldSearch = getenv("SAM_OLD_SEARCH") != nullptr;
-        if (!meet && !useOldSearch) {
+        if (!meet) {
             static const long BEND_COST = getenv("SAM_BEND") ? atol(getenv("SAM_BEND")) : 4;
             SearchTask task{curS, curPointS, bestSrc.normal, curD, curPointD, src, start, end, BEND_COST, bestDst.normal};
-            static const int DEPTH = getenv("SAM_DEPTH") ? atoi(getenv("SAM_DEPTH")) : 0;   // 0 = search everything
+            static const int DEPTH = getenv("SAM_DEPTH") ? atoi(getenv("SAM_DEPTH")) : 3;   // look-ahead steps; 0 = plain A* (search everything)
             static const int TMODE = getenv("SAM_TARGET") ? atoi(getenv("SAM_TARGET")) : 1;
             static const int COMMIT = getenv("SAM_COMMIT") ? atoi(getenv("SAM_COMMIT")) : 1;
-            static const bool INTERVAL = getenv("SAM_INTERVAL") != nullptr;
-            SearchResult res = DEPTH > 0 ? searchLookahead(task, DEPTH, TMODE, COMMIT) : (INTERVAL ? searchIntervalPath(task) : searchPath(task));
+            SearchResult res = DEPTH > 0 ? searchLookahead(task, DEPTH, TMODE, COMMIT) : searchPath(task);
             // The look-ahead can lose a route: backtracking marks a tile dead when it only looked dead from where the
             // front stood. Before we believe "no way through" (and skip other port pairs because of it), ask the
             // complete search. How you'd explain it: "look-ahead first; A* only settles whether a route exists at all."
@@ -664,29 +559,6 @@ bool attemptRoutePair(
                 curPointS = curPointD;
                 curS = curD;     // the merge below adds a zero-length piece
                 meet = true;
-            }
-        }
-        // -------- alternating SRC → DST → SRC → DST (old search) --------
-        while (!meet && curS && curD && useOldSearch && route_ittr++ < 50) {
-            // Step 1
-            if (route_ittr == 1){
-               
-            }
-            
-            // SRC advances toward DST
-            if (!advanceOneStep(curS, curPointS, curPointD, routeCostsS, pathPiecesS, pathTilesS, visitedTilesS, true, bestSrc.normal)) break;
-            if (curS == curD ||
-                curS->containsPointAllEdges(curPointD.x, curPointD.y)) {
-                meet = true;
-                break;
-            }
-
-            // DST advances toward SRC
-            if (!advanceOneStep(curD, curPointD, curPointS, routeCostsD, pathPiecesD, pathTilesD, visitedTilesD, false, bestDst.normal)) break;
-            if (curD == curS ||
-                curD->containsPointAllEdges(curPointS.x, curPointS.y)) {
-                meet = true;
-                break;
             }
         }
         // -------- merge paths if meeting occurred --------
@@ -823,6 +695,11 @@ bool attemptRoutePair(
                 if (!noLand) {
                     landWholeWidth(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     landWholeWidth(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    pathPiecesG = {whole};
+                }
+                if (!getenv("SAM_NO_ALIGN")) {
+                    alignWithStub(whole, false, planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
+                    alignWithStub(whole, true,  planeRoots[routePlane], bloatedRoots[routePlane], src, Wl);
                     pathPiecesG = {whole};
                 }
                 static const bool noTrim = getenv("SAM_NO_TRIM_END") != nullptr;

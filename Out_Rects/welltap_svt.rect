@@ -1,0 +1,11 @@
+bbox 0 0 16 28
+rect GND ppdiff 8 3 11 10
+rect GND psc 8 5 11 8
+rect GND m1 7 4 12 9
+rect GND mcon 8 5 11 8
+rect GND m2 5 2 13 10
+rect Vdd nndiff 8 14 11 21
+rect Vdd nsc 8 18 11 21
+rect Vdd m1 7 17 12 24
+rect Vdd mcon 8 18 11 21
+rect Vdd m2 5 15 13 23

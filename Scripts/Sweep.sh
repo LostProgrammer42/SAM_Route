@@ -5,9 +5,9 @@
 #   --pdf DIR  keep every routed cell in DIR and draw a PDF of each one there (adds -p to ./Route)
 #   --check  also run Tools/check_connectivity.py (open gate nets, shorts) on every routed cell
 # Options are the SAM_* environment variables, for example:
-#   ./Scripts/Sweep.sh                              default (A*)
-#   ./Scripts/Sweep.sh SAM_DEPTH=3                  look-ahead search, 3 moves ahead (1, 2, 3, 5 ...)
-#   ./Scripts/Sweep.sh SAM_INTERVAL=1               interval search
+#   ./Scripts/Sweep.sh                              default (look-ahead search, 3 moves ahead)
+#   ./Scripts/Sweep.sh SAM_DEPTH=5                  look-ahead, 5 moves ahead (we recommend 3 or more)
+#   ./Scripts/Sweep.sh SAM_DEPTH=0                  plain A*
 #   ./Scripts/Sweep.sh SAM_RIPUP=0                  rip-up off (default 12 attempts)
 #   ./Scripts/Sweep.sh SAM_NO_CLEANUP=1             skip the cleanup pass
 #   ./Scripts/Sweep.sh SAM_NO_GATE_STUBS=1          do not use gate stubs as ports

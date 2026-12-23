@@ -21,11 +21,10 @@ rect # pdiffusion 22 27 27 45
 rect in[2] polysilicon 27 45 29 47
 rect # ntransistor 13 14 15 20
 rect # ptransistor 20 27 22 45
-rect in[1] polysilicon 20 46 23 51
+rect in[1] polysilicon 20 45 22 51
 rect GND ndiffusion 8 14 13 20
 rect in[0] polysilicon 13 20 15 27
 rect # pdiffusion 15 27 20 45
-rect in[1] polysilicon 20 45 22 46
 rect in[1] polysilicon 20 51 26 52
 rect # ptransistor 13 27 15 45
 rect in[0] polysilicon 13 45 15 51

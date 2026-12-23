@@ -21,11 +21,10 @@ rect # pdiffusion 22 27 27 50
 rect C polysilicon 27 50 29 52
 rect # ntransistor 13 14 15 20
 rect # ptransistor 20 27 22 50
-rect B polysilicon 20 51 23 56
+rect B polysilicon 20 50 22 56
 rect GND ndiffusion 8 14 13 20
 rect A polysilicon 13 20 15 27
 rect # pdiffusion 15 27 20 50
-rect B polysilicon 20 50 22 51
 rect B polysilicon 20 56 26 57
 rect # ptransistor 13 27 15 50
 rect A polysilicon 13 50 15 56

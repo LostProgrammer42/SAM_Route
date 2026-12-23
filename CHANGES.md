@@ -35,3 +35,8 @@
 - Batch 32: repair for a missing pad/pin (rip-up, place first, route again); pin check ignores old poly breaks - see Changes/Batch_32.md
 - Batch 33: wire leaves a wide stub from the end facing the run, ear under a stub, second try with early pins for long pin bridges - see Changes/Batch_33.md
 - Batch 34: flattenPushOut, no climb to the tile middle (Changes/Batch_34.md)
+- Batch 35: cleanup, interval search removed, default depth 3 (SAM_DEPTH=0 = A*), README option tables - see Changes/Batch_35.md
+- Batch 36: alignWithStub (no jog between a narrow stub and a wide pad), straight-line flatten removed (ginvx7 pocket) - see Changes/Batch_36.md
+- Batch 37: well-tap cell (welltap_svt): contact + li + mcon + 8x8 met1 pad on each tap - see Changes/Batch_37.md
+- Batch 38: Visualize_Rect.py (new), Visualize_Common.py (new), Visualize_Tiles.py with options and contacts - see Changes/Batch_38.md
+- Batch 39: old switches removed (old search, old via link / wire removal, test pads, hop-always, met1-first, boundary wall, no-base); README rewritten - see Changes/Batch_39.md
